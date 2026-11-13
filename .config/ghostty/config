@@ -1,10 +1,39 @@
-# Enable the custom shader for the cursor
-custom-shader = shaders/cursor_smear.glsl
+# --- Font ---
+font-family = JetBrainsMono Nerd Font
+font-size = 10
 
-# Keep animations fluid even when switching windows
-custom-shader-animation = always
+# --- Window ---
+confirm-close-surface = false
+window-save-state = never
+window-padding-x = 10
+window-padding-y = 8
 
-# Force a solid block cursor so the shader has a full canvas to morph
+# --- Transparency / blur ---
+background-opacity = 0.55
+background-blur = 1
+
+# --- Cursor ---
 cursor-style = block
 cursor-style-blink = false
 
+# --- Shell integration ---
+shell-integration = detect
+
+# --- Quality of life ---
+scrollback-limit = 10000000
+copy-on-select = clipboard
+mouse-hide-while-typing = true
+bell-features = no-audio
+
+# --- Ctrl+L: wipe scrollback too, then let the shell redraw the prompt ---
+keybind = ctrl+l=clear_screen
+keybind = chain=text:\x0c
+
+# --- Colors (matugen) ---
+config-file = ?matugen.conf
+# or use a bundled theme instead:
+# theme = Adwaita Dark
+
+# --- Your existing shader settings ---
+custom-shader = shaders/cursor_smear.glsl
+custom-shader-animation = always
