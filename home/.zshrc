@@ -6,6 +6,9 @@ fi
 # Starship prompt
 eval "$(starship init zsh)"
 
+# lua stuff
+eval "$(luarocks path)"
+
 # ---------- Sur update manager ----------
 sur() {
   bash "$HOME/dotfiles/update.sh" "$@"
