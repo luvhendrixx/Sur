@@ -125,6 +125,7 @@ Scope {
     property bool showWorkspaceNumber: false   // append the active workspace to the end of Help (e.g. "Help 5")
     property bool showBatteryPercent: true
     property bool showTray: true
+    property bool showEasyEffects: true         // show the Easy Effects tray glyph in the menu bar
     property bool showSearch: true
     property string webSearchEngine: ""   // optional web-search override: a "?q=" style base URL whose encoded query it appends; "" = the browser's own: Firefox family gets the plain term, URL-based browsers get a built-in DuckDuckGo URL (see browserScript)
     property bool weekStartsMonday: false
@@ -166,7 +167,7 @@ Scope {
 
     readonly property var settingKeys: ["barEnabled", "darkMode", "accent", "fontFamily", "barHeight", "glassOpacity",
         "barStyle", "glassRim", "glassGrain", "glassLiquid", "glassBlur", "barBgOpacity", "glassRealtime", "glassDebug", "wallpaperPath", "use24h", "showDate",
-        "showSeconds", "showWorkspaceNumber", "showBatteryPercent", "showTray", "showSearch", "webSearchEngine", "barLogoMode", "barCustomLogoPath", "barWidgets", "weekStartsMonday", "terminal", "launcher",
+        "showSeconds", "showWorkspaceNumber", "showBatteryPercent", "showTray", "showEasyEffects", "showSearch", "webSearchEngine", "barLogoMode", "barCustomLogoPath", "barWidgets", "weekStartsMonday", "terminal", "launcher",
         "filesCmd", "clipboardCmd", "appUsage", "spHiddenApps", "clipHistory", "clipAutoPaste", "emojiRecent", "powerMode", "screenshotDir", "screenshotSave", "screenshotClipboard", "screenshotNotify", "nightTemp", "ccControls", "ccMigRec", "ccMigRem", "remMigBar", "remShowBadge", "wallpaperDir", "wallpaperFavs", "wallpaperCmd"]
     // Optional bar widgets; tray and Spotlight use their existing showTray/showSearch settings.
     property var barWidgets: ["appleMenu", "appMenus", "volume", "keyboard", "reminders", "notifications", "bluetooth", "privacy", "controlCenter", "clock"]
@@ -460,6 +461,15 @@ Scope {
                 ctx.beginPath(); ctx.arc(9, 9.8, 5.9, PI, 0, false); ctx.stroke();
                 rrect(2.5, 9.4, 3.3, 5.8, 1.5); ctx.fill();
                 rrect(12.2, 9.4, 3.3, 5.8, 1.5); ctx.fill();
+            } else if (k === "easyeffects") {
+                // Easy Effects' tray glyph: three sliders (matches its symbolic
+                // icon, drawn in the bar's monochrome Mac style).
+                line(4.4, 3.2, 4.4, 14.8);
+                line(9, 3.2, 9, 14.8);
+                line(13.6, 3.2, 13.6, 14.8);
+                circ(4.4, 6.6, 1.55); ctx.fill();
+                circ(9, 11.4, 1.55); ctx.fill();
+                circ(13.6, 8.2, 1.55); ctx.fill();
             } else if (k === "monitor") {
                 rrect(2, 3, 14, 9.4, 1.8); ctx.stroke();
                 line(6.4, 15.4, 11.6, 15.4); line(9, 12.4, 9, 15.4);
@@ -3106,7 +3116,7 @@ Scope {
         darkMode = true; accent = "#0a84ff"; fontFamily = "Inter"; glassOpacity = 0.42; glassBlur = 5; barBgOpacity = 0.10; glassRealtime = false;
         barStyle = "liquid"; use24h = false; showDate = true; showSeconds = false; showWorkspaceNumber = false; showBatteryPercent = true;
         powerMode = "balanced";
-        showTray = true; showSearch = true;
+        showTray = true; showEasyEffects = true; showSearch = true;
         barLogoMode = "apple"; barCustomLogoPath = "";
         terminal = "";                          // back to auto-detect
         barWidgets = ["appleMenu", "appMenus", "volume", "keyboard", "reminders", "notifications", "wifi", "bluetooth", "privacy", "controlCenter", "clock"];
@@ -4676,7 +4686,31 @@ Scope {
                             delegate: Item {
                                 id: tray
                                 required property var modelData
-                                width: 26; height: 28
+                                readonly property bool trayIsEasyEffects:
+                                    String(tray.modelData.id || "").toLowerCase().indexOf("easyeffects") >= 0
+                                readonly property bool trayHidden: tray.trayIsEasyEffects && !root.showEasyEffects
+                                width: tray.trayHidden ? 0 : 26
+                                height: 28
+                                visible: !tray.trayHidden
+
+                                // SystemTrayItem.icon is an image://icon/<name> URL. Quickshell
+                                // paints a magenta/black checkerboard for names missing from the
+                                // icon theme (Easy Effects' "dialog-information" attention icon is
+                                // one), so fall back to one of our own monochrome glyphs instead.
+                                readonly property string trayIconUrl: tray.modelData.icon || ""
+                                readonly property bool trayPathIcon: tray.trayIconUrl.indexOf("?path=") !== -1
+                                readonly property string trayIconName: {
+                                    var p = "image://icon/";
+                                    if (tray.trayIconUrl.indexOf(p) !== 0) return "";
+                                    var rest = tray.trayIconUrl.substring(p.length);
+                                    var q = rest.indexOf("?");
+                                    return q < 0 ? rest : rest.substring(0, q);
+                                }
+                                readonly property bool trayIconKnown: tray.trayPathIcon ||
+                                    (tray.trayIconName !== "" && Quickshell.hasThemeIcon(tray.trayIconName))
+                                readonly property string trayFallback: tray.trayIsEasyEffects
+                                    ? "easyeffects" : "appstore"
+
                                 Rectangle {
                                     anchors.centerIn: parent
                                     width: parent.width - 2
@@ -4687,10 +4721,18 @@ Scope {
                                 Image {
                                     anchors.centerIn: parent
                                     width: 16; height: 16
-                                    source: tray.modelData.icon
+                                    visible: tray.trayIconKnown
+                                    source: tray.trayIconKnown ? tray.trayIconUrl : ""
                                     sourceSize: Qt.size(32, 32)
                                     fillMode: Image.PreserveAspectFit
                                     smooth: true
+                                }
+                                Glyph {
+                                    anchors.centerIn: parent
+                                    width: 15; height: 15
+                                    visible: !tray.trayIconKnown
+                                    kind: tray.trayFallback
+                                    color: pal.fg
                                 }
                                 MouseArea {
                                     anchors.fill: parent
@@ -6078,7 +6120,7 @@ Scope {
                     readonly property bool hasLead: {
                         var v = trayOpener.children ? trayOpener.children.values : [];
                         for (var i = 0; i < v.length; i++)
-                            if (v[i].buttonType !== QsMenuButtonType.None || (v[i].icon && v[i].icon !== "")) return true;
+                            if (v[i].buttonType !== QsMenuButtonType.None) return true;
                         return false;
                     }
                     function clean(t) {     // dbusmenu mnemonics: "_File" -> "File", "__" -> "_"
@@ -6187,7 +6229,7 @@ Scope {
                                         radius: 6
                                         color: root.accent
                                     }
-                                    // check mark / radio dot / app-provided icon
+                                    // check mark / radio dot (app-provided icons are intentionally not drawn)
                                     Text {
                                         visible: !te.isSep && te.modelData.buttonType !== QsMenuButtonType.None && te.modelData.checkState === Qt.Checked
                                         x: 10
@@ -6196,16 +6238,6 @@ Scope {
                                         color: te.hot ? "white" : (te.live ? pal.fg : pal.fg2)
                                         font.family: pal.fam
                                         font.pixelSize: te.modelData.buttonType === QsMenuButtonType.RadioButton ? 8 : 13
-                                    }
-                                    Image {
-                                        visible: !te.isSep && te.modelData.buttonType === QsMenuButtonType.None && te.modelData.icon !== ""
-                                        x: 10
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        width: 16; height: 16
-                                        source: te.modelData.icon
-                                        sourceSize: Qt.size(32, 32)
-                                        fillMode: Image.PreserveAspectFit
-                                        opacity: te.live ? 1 : 0.4
                                     }
                                     Text {
                                         visible: !te.isSep
