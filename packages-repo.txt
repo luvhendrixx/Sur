@@ -15,6 +15,7 @@ cliphist
 cmake
 cmatrix
 dmidecode
+easyeffects
 efibootmgr
 eza
 fastfetch
@@ -147,3 +148,9 @@ github-cli
 tldr
 # Icon conversion (icns2png, for macOS app icons)
 libicns
+# Easy Effects optional LV2 plugins (autotune, maximizer, EQ, ...)
+calf
+lsp-plugins-lv2
+mda.lv2
+x42-plugins-lv2
+zam-plugins-lv2

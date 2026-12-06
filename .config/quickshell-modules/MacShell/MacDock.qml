@@ -1725,6 +1725,17 @@ Scope {
                         SSwitch { t: pal; checked: root.bar ? root.bar.showTray : true; onToggled: v => { if (root.bar) root.bar.showTray = v; } }
                     }
                     SRow {
+                        t: pal; title: "Easy Effects icon"
+                        subtitle: "Show the Easy Effects glyph in the tray"
+                        SSwitch {
+                            t: pal
+                            checked: root.bar ? root.bar.showEasyEffects : true
+                            enabled: root.bar ? root.bar.showTray : true
+                            opacity: enabled ? 1 : 0.4
+                            onToggled: v => { if (root.bar) root.bar.showEasyEffects = v; }
+                        }
+                    }
+                    SRow {
                         t: pal; title: "Volume"
                         SSwitch { t: pal; checked: root.bar ? root.bar.barWidgetEnabled("volume") : true; onToggled: v => { if (root.bar) root.bar.setBarWidget("volume", v); } }
                     }

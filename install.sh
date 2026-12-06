@@ -289,6 +289,33 @@ if [ "$DRY_RUN" = 0 ] && [ "$LINK_ONLY" = 0 ]; then
   run gsettings set org.gnome.desktop.interface cursor-size 15
   run xdg-mime default org.gnome.Nautilus.desktop inode/directory
 
+  # ── Easy Effects: start hide-window at login ────────────────────────────
+  # easyeffects has no systemd unit; this is the same XDG autostart entry its
+  # GUI writes when "autostart on login" is enabled. Create it up front so a
+  # fresh install applies the DSP chain without opening the app first. Keep an
+  # existing file untouched (the user may have changed the flags).
+  say "Setting up Easy Effects autostart"
+  if command -v easyeffects >/dev/null 2>&1; then
+    ee_autostart="$HOME/.config/autostart/com.github.wwmm.easyeffects.desktop"
+    if [ ! -f "$ee_autostart" ]; then
+      run mkdir -p "$HOME/.config/autostart"
+      run tee "$ee_autostart" >/dev/null <<'EOF'
+[Desktop Entry]
+Name=Easy Effects
+Comment=Easy Effects Service
+Exec=easyeffects --hide-window --service-mode
+Icon=com.github.wwmm.easyeffects
+StartupNotify=false
+Terminal=false
+Type=Application
+X-GNOME-Autostart-Phase=Application
+X-KDE-autostart-phase=2
+EOF
+    fi
+  else
+    warn "easyeffects not installed; skipping autostart"
+  fi
+
   # ── MacLock: PAM stack ──────────────────────────────────────────────────
   # MacLock checks passwords with PAM. Ship a dedicated stack so it doesn't
   # depend on hyprlock; if this file is ever missing, MacLock falls back to
