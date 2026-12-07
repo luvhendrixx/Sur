@@ -99,3 +99,4 @@ export PATH=$PATH:$GOPATH/bin
 [ -f "$HOME/.ghcup/env" ] && . "$HOME/.ghcup/env" # ghcup-env (for Haskell)
 export PATH="$HOME/.cargo/bin:$PATH" # for where to find cargo binaries
 export PATH="$HOME/.development/flutter/bin:$PATH" # for flutter stuff
+export CHROME_EXECUTABLE=/usr/bin/chromium
