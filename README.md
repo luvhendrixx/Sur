@@ -7,7 +7,7 @@ _A minimal setup focused on a balance of performance, aesthetics, productivity a
 </div>
 
 <p align="centre">
-<img src="Assets/Sur.png" alt="Sur preview" width="100%" />
+<img src="Assets/sur.png" alt="Sur preview" width="100%" />
 </p>
 
 ## TL;DR
