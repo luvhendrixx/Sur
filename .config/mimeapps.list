@@ -16,6 +16,7 @@ image/png=com.interversehq.qView.desktop
 image/webp=com.interversehq.qView.desktop
 x-scheme-handler/about=helium.desktop
 x-scheme-handler/unknown=helium.desktop
+x-scheme-handler/lydie=lydie.desktop
 
 [Added Associations]
 x-scheme-handler/http=zen.desktop;firefox.desktop;
