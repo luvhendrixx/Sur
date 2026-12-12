@@ -54,6 +54,8 @@ alias ff="fastfetch"
 # alias code="codium"
 alias cv="heif-convert" # a terminal util for easy conversion of files to diff fmts
 alias file="spf" # for the TUI file manager superfile
+alias g+='g++ -std=c++23 -Wall -Wextra' # to use the newer C++ compiler version
+
 
 # ---------- Git metrics (on-demand, replaces starship git_metrics) ----------
 gitstats() {

@@ -54,6 +54,13 @@
     "light": "Ayu Light",
     "dark": "Lumin"
   },
+  "lsp": {
+    "clangd": {
+      "initialization_options": {
+        "fallbackFlags": ["-std=c++23", "-Wall", "-Wextra"]
+      }
+    }
+  },
 
   "languages": {
     "C": {
