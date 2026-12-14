@@ -47,14 +47,13 @@ zi() {
 alias ls="eza --icons=always --color=auto"
 alias ll="eza -la --icons=always --git"
 alias lt="eza --tree --level=2 --icons=always"
-alias chat="irssi"
 alias fm="spf"
 alias zed="zeditor"
 alias ff="fastfetch"
 # alias code="codium"
 alias cv="heif-convert" # a terminal util for easy conversion of files to diff fmts
 alias file="spf" # for the TUI file manager superfile
-alias g+='g++ -std=c++23 -Wall -Wextra' # to use the newer C++ compiler version
+alias gpp='g++ -std=c++23 -Wall -Wextra' # to use the newer C++ compiler version
 
 
 # ---------- Git metrics (on-demand, replaces starship git_metrics) ----------
@@ -95,10 +94,9 @@ export VISUAL="nvim"
 export LIBVA_DRIVER_NAME=iHD # for intel hardware diagnosis stuff
 
 
-# ---------- Languages ----------
+# ---------- Programming Languages ----------
 export GOPATH=$HOME/.go
 export PATH=$PATH:$GOPATH/bin
-[ -f "$HOME/.ghcup/env" ] && . "$HOME/.ghcup/env" # ghcup-env (for Haskell)
 export PATH="$HOME/.cargo/bin:$PATH" # for where to find cargo binaries
 export PATH="$HOME/.development/flutter/bin:$PATH" # for flutter stuff
 export CHROME_EXECUTABLE=/usr/bin/chromium
