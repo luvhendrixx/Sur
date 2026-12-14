@@ -57,6 +57,10 @@ Scope {
         var b = size === "large" ? [375, 385] : (size === "medium" ? [395, 185] : [185, 185]);
         return [Math.round(b[0] * widgetScale), Math.round(b[1] * widgetScale)];
     }
+    // the Image widget's visible card (before widgetScale), used to keep the crop preview's aspect exact
+    function imageCardDims(size) {
+        return size === "large" ? [358, 354] : (size === "medium" ? [358, 168] : [168, 168]);
+    }
     // Size of the Player's contents (art, text, buttons) relative to the original design. The card itself fills the
     // normal widget footprint, like every other widget. 1.0 = original size.
     property real playerScale: 0.8
@@ -165,7 +169,8 @@ Scope {
         var p = firstFreeSlot(sz, "");
         if (!p) return false;
         wmodel.append({ wid: "w" + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36),
-                        wtype: type, wstyle: style, wsize: sz, wmode: "auto", wsrc: src || "", wx: p[0], wy: p[1] });
+                        wtype: type, wstyle: style, wsize: sz, wmode: "auto", wsrc: src || "", wx: p[0], wy: p[1],
+                        wzoom: 1, woffx: 0, woffy: 0 });
         recount(); scheduleSave();
         if (type === "weather") refreshSoon();
         return true;
@@ -190,7 +195,24 @@ Scope {
     }
     function setSource(id, src) {
         for (var i = 0; i < wmodel.count; i++)
-            if (wmodel.get(i).wid === id) { wmodel.setProperty(i, "wsrc", src); break; }
+            if (wmodel.get(i).wid === id) {
+                wmodel.setProperty(i, "wsrc", src);
+                wmodel.setProperty(i, "wzoom", 1);
+                wmodel.setProperty(i, "woffx", 0);
+                wmodel.setProperty(i, "woffy", 0);
+                break;
+            }
+        scheduleSave();
+    }
+    // non-destructive framing of an image widget (zoom 1-5, pan as a fraction of the card)
+    function setFraming(id, zoom, offx, offy) {
+        for (var i = 0; i < wmodel.count; i++) {
+            if (wmodel.get(i).wid !== id) continue;
+            wmodel.setProperty(i, "wzoom", Math.max(1, Math.min(5, zoom)));
+            wmodel.setProperty(i, "woffx", Math.max(-1, Math.min(1, offx)));
+            wmodel.setProperty(i, "woffy", Math.max(-1, Math.min(1, offy)));
+            break;
+        }
         scheduleSave();
     }
     function setMode(id, mode) {
@@ -269,6 +291,53 @@ Scope {
         }
     }
 
+    // ───────────── image editor (non-destructive crop / zoom) ─────────────
+    // "Edit Image…" in widget edit mode opens a floating overlay; the framing is
+    // written back to the widget (and settings.json) without touching the file.
+    property bool imageEditOpen: false
+    property string imageEditId: ""
+    property url imageEditSource: ""
+    property real imageEditCropW: 300
+    property real imageEditCropH: 200
+    property real imageEditRadius: 24
+    property real imageEditZoom: 1
+    property real imageEditOffX: 0
+    property real imageEditOffY: 0
+
+    function openImageEditor(id) {
+        var m = null;
+        for (var i = 0; i < wmodel.count; i++)
+            if (wmodel.get(i).wid === id) { m = wmodel.get(i); break; }
+        if (!m || m.wsrc === "") return;
+        var d = imageCardDims(m.wsize);
+        var ss = screenSize();
+        var k = Math.min(Math.min(480, ss[0] * 0.55) / d[0],
+                         Math.min(380, ss[1] * 0.50) / d[1],
+                         1.5);
+        k = Math.max(0.5, k);
+        imageEditCropW = Math.max(110, Math.round(d[0] * k));
+        imageEditCropH = Math.max(100, Math.round(d[1] * k));
+        imageEditRadius = Math.round(28 * (imageEditCropW / d[0]));
+        imageEditSource = fileUrl(m.wsrc);
+        imageEditZoom = m.wzoom;
+        imageEditOffX = m.woffx;
+        imageEditOffY = m.woffy;
+        imageEditId = id;
+        imageEditOpen = true;
+    }
+    function saveImageEdit() {
+        if (!imageEditOpen) return;
+        // the cropper lives inside the Variants delegate (a separate component
+        // scope), so its live state is mirrored onto these root properties
+        setFraming(imageEditId, imageEditZoom, imageEditOffX, imageEditOffY);
+        imageEditId = "";
+        imageEditOpen = false;
+    }
+    function cancelImageEdit() {
+        imageEditId = "";
+        imageEditOpen = false;
+    }
+
     // ───────────── persistence ─────────────
     function scheduleSave() { if (ready) saveTimer.restart(); }
     onTempUnitChanged: { scheduleSave(); refreshSoon(); }
@@ -282,7 +351,8 @@ Scope {
         var list = [];
         for (var i = 0; i < wmodel.count; i++) {
             var m = wmodel.get(i);
-            list.push({ id: m.wid, type: m.wtype, style: m.wstyle, size: m.wsize, mode: m.wmode || "auto", src: m.wsrc || "", x: m.wx, y: m.wy });
+            list.push({ id: m.wid, type: m.wtype, style: m.wstyle, size: m.wsize, mode: m.wmode || "auto", src: m.wsrc || "", x: m.wx, y: m.wy,
+                        zoom: m.wzoom || 1, offx: m.woffx || 0, offy: m.woffy || 0 });
         }
         store.setText(JSON.stringify({ tempUnit: tempUnit, locMode: locMode, cityName: cityName, widgetScale: widgetScale, widgets: list }, null, 2));
     }
@@ -304,6 +374,9 @@ Scope {
                                 wsize: (w.size === "medium" || w.size === "large") ? w.size : "small",
                                 wmode: (w.mode === "light" || w.mode === "dark") ? w.mode : "auto",
                                 wsrc: typeof w.src === "string" ? w.src : "",
+                                wzoom: Math.max(1, Math.min(5, Number(w.zoom) || 1)),
+                                woffx: Math.max(-1, Math.min(1, Number(w.offx) || 0)),
+                                woffy: Math.max(-1, Math.min(1, Number(w.offy) || 0)),
                                 wx: Number(w.x) || 0, wy: Number(w.y) || 0 });
             }
         }
@@ -702,6 +775,9 @@ Scope {
                         required property string wsize
                         required property string wmode
                         required property string wsrc
+                        required property real wzoom
+                        required property real woffx
+                        required property real woffy
                         required property real wx
                         required property real wy
 
@@ -719,6 +795,7 @@ Scope {
                             anchors.fill: parent
                             host: root
                             wtype: ww.wtype; wstyle: ww.wstyle; wsize: ww.wsize; wmode: ww.wmode; wsrc: ww.wsrc
+                            wzoom: ww.wzoom; woffx: ww.woffx; woffy: ww.woffy
                             sx: ww.x; sy: ww.y
                             sname: win.modelData.name; sw: win.modelData.width; sh: win.modelData.height
                         }
@@ -757,16 +834,38 @@ Scope {
                                 ww.dragDX = 0; ww.dragDY = 0;
                             }
                         }
-                        Rectangle {   // image widget: choose another picture
+                        Row {   // image widget: choose / edit the picture
                             visible: root.editing && ww.wtype === "image"
                             anchors.horizontalCenter: parent.horizontalCenter
                             anchors.bottom: parent.bottom; anchors.bottomMargin: 10
-                            width: chooseText.width + 22; height: 26; radius: 13
-                            color: chooseMa.pressed ? "#D8D8DC" : "#F2F2F5"
-                            border.width: 1
-                            border.color: Qt.rgba(0, 0, 0, 0.18)
-                            Text { id: chooseText; anchors.centerIn: parent; text: "Choose Image\u2026"; color: "#3A3A3C"; font.family: root.fontFamily; font.pixelSize: 12 }
-                            MouseArea { id: chooseMa; anchors.fill: parent; onClicked: root.pickImage(ww.wid, "small") }
+                            spacing: 8
+                            Rectangle {
+                                width: chooseText.width + 22; height: 26; radius: 13
+                                color: chooseMa.pressed ? "#D8D8DC" : "#F2F2F5"
+                                border.width: 1
+                                border.color: Qt.rgba(0, 0, 0, 0.18)
+                                Text {
+                                    id: chooseText
+                                    anchors.centerIn: parent
+                                    text: ww.wsize === "small" ? "Choose\u2026" : "Choose Image\u2026"
+                                    color: "#3A3A3C"; font.family: root.fontFamily; font.pixelSize: 12
+                                }
+                                MouseArea { id: chooseMa; anchors.fill: parent; onClicked: root.pickImage(ww.wid, "small") }
+                            }
+                            Rectangle {
+                                visible: ww.wsrc !== ""
+                                width: editText.width + 22; height: 26; radius: 13
+                                color: editMa.pressed ? "#D8D8DC" : "#F2F2F5"
+                                border.width: 1
+                                border.color: Qt.rgba(0, 0, 0, 0.18)
+                                Text {
+                                    id: editText
+                                    anchors.centerIn: parent
+                                    text: ww.wsize === "small" ? "Edit\u2026" : "Edit Image\u2026"
+                                    color: "#3A3A3C"; font.family: root.fontFamily; font.pixelSize: 12
+                                }
+                                MouseArea { id: editMa; anchors.fill: parent; onClicked: root.openImageEditor(ww.wid) }
+                            }
                         }
                         Rectangle {   // "−" remove badge
                             visible: root.editing
@@ -784,6 +883,217 @@ Scope {
         }
     }
 
+    // ───────────── the floating image editor ─────────────
+    // A top-layer modal above normal windows and Settings. Non-destructive: Save
+    // writes zoom / pan back to the widget's model (settings.json), never the file.
+    Variants {
+        model: (root.imageEditOpen && Quickshell.screens.length > 0) ? [Quickshell.screens[0]] : []
+
+        PanelWindow {
+            id: editorWin
+            required property var modelData
+            screen: modelData
+            anchors { top: true; bottom: true; left: true; right: true }
+            color: "transparent"
+            exclusionMode: ExclusionMode.Ignore
+            WlrLayershell.namespace: "macimageeditor"
+            WlrLayershell.layer: WlrLayer.Overlay
+            WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
+            mask: Region { item: editorUi }
+
+            Shortcut { sequence: "Escape"; onActivated: root.cancelImageEdit() }
+
+            Item {
+                id: editorUi
+                anchors.fill: parent
+
+                Rectangle { anchors.fill: parent; color: Qt.rgba(0, 0, 0, 0.45) }
+                MouseArea { anchors.fill: parent; onClicked: root.cancelImageEdit() }
+
+                Rectangle {
+                    id: editorCard
+                    anchors.centerIn: parent
+                    width: Math.min(editorUi.width - 48, Math.max(520, root.imageEditCropW + 180))
+                    height: editorContent.implicitHeight + 44
+                    radius: 18
+                    color: root.darkGlass ? Qt.rgba(0.14, 0.14, 0.15, 0.98) : Qt.rgba(0.96, 0.96, 0.97, 0.99)
+                    border.width: 1
+                    border.color: root.darkGlass ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.12)
+                    MouseArea { anchors.fill: parent }
+
+                    Column {
+                        id: editorContent
+                        x: 22; y: 20
+                        width: parent.width - 44
+                        spacing: 14
+
+                        Text {
+                            text: "Edit Image"
+                            color: root.darkGlass ? "#F5F5F7" : "#1D1D1F"
+                            font.family: root.fontFamily
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                        }
+                        Text {
+                            text: "Drag to reposition · scroll or pinch to zoom · double-click to reset"
+                            color: root.darkGlass ? Qt.rgba(1, 1, 1, 0.56) : Qt.rgba(0, 0, 0, 0.52)
+                            font.family: root.fontFamily
+                            font.pixelSize: 12
+                        }
+
+                        ImageCropper {
+                            id: editorCropper
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            cropW: root.imageEditCropW
+                            cropH: root.imageEditCropH
+                            shape: "rect"
+                            cornerRadius: root.imageEditRadius
+                            source: root.imageEditSource
+                            minZoom: 1
+                            maxZoom: 5
+                            Component.onCompleted: editorCropper.setFraming(root.imageEditZoom, root.imageEditOffX, root.imageEditOffY)
+                            onFramingChanged: {
+                                root.imageEditZoom = zoom;
+                                root.imageEditOffX = cropW > 0 ? panX / cropW : 0;
+                                root.imageEditOffY = cropH > 0 ? panY / cropH : 0;
+                            }
+                        }
+
+                        Row {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            spacing: 10
+
+                            Rectangle {
+                                width: 28; height: 28; radius: 14
+                                color: zoomOutMa.pressed ? Qt.rgba(1, 1, 1, 0.20) : Qt.rgba(1, 1, 1, 0.10)
+                                border.width: 1
+                                border.color: root.darkGlass ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.10)
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "−"
+                                    color: root.darkGlass ? "#F5F5F7" : "#1D1D1F"
+                                    font.family: root.fontFamily
+                                    font.pixelSize: 18
+                                }
+                                MouseArea { id: zoomOutMa; anchors.fill: parent; onClicked: editorCropper.zoomOut() }
+                            }
+
+                            Item {
+                                id: zoomSlider
+                                width: 220; height: 22
+                                Rectangle {
+                                    id: zoomTrack
+                                    y: 9; width: parent.width; height: 4; radius: 2
+                                    color: root.darkGlass ? Qt.rgba(1, 1, 1, 0.20) : Qt.rgba(0, 0, 0, 0.13)
+                                }
+                                Rectangle {
+                                    y: zoomTrack.y
+                                    width: ((editorCropper.zoom - 1) / 4) * (zoomSlider.width - 20) + 10
+                                    height: 4; radius: 2
+                                    color: root.dock ? root.dock.accent : "#0A84FF"
+                                }
+                                Rectangle {
+                                    x: ((editorCropper.zoom - 1) / 4) * (zoomSlider.width - 20)
+                                    y: 1; width: 20; height: 20; radius: 10
+                                    color: "white"
+                                    border.width: 1
+                                    border.color: Qt.rgba(0, 0, 0, 0.16)
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    function setFrom(mx) {
+                                        var p = Math.max(0, Math.min(1, (mx - 10) / (zoomSlider.width - 20)));
+                                        editorCropper.setZoom(1 + p * 4);
+                                    }
+                                    onPressed: mouse => setFrom(mouse.x)
+                                    onPositionChanged: mouse => { if (pressed) setFrom(mouse.x); }
+                                }
+                            }
+
+                            Rectangle {
+                                width: 28; height: 28; radius: 14
+                                color: zoomInMa.pressed ? Qt.rgba(1, 1, 1, 0.20) : Qt.rgba(1, 1, 1, 0.10)
+                                border.width: 1
+                                border.color: root.darkGlass ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.10)
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "+"
+                                    color: root.darkGlass ? "#F5F5F7" : "#1D1D1F"
+                                    font.family: root.fontFamily
+                                    font.pixelSize: 16
+                                }
+                                MouseArea { id: zoomInMa; anchors.fill: parent; onClicked: editorCropper.zoomIn() }
+                            }
+
+                            Text {
+                                width: 44
+                                anchors.verticalCenter: parent.verticalCenter
+                                horizontalAlignment: Text.AlignHCenter
+                                text: Math.round(editorCropper.zoom * 100) + "%"
+                                color: root.darkGlass ? Qt.rgba(1, 1, 1, 0.56) : Qt.rgba(0, 0, 0, 0.52)
+                                font.family: root.fontFamily
+                                font.pixelSize: 12
+                            }
+
+                            Rectangle {
+                                width: resetLabel.width + 22; height: 28; radius: 8
+                                color: resetMa.pressed ? Qt.rgba(1, 1, 1, 0.20) : Qt.rgba(1, 1, 1, 0.10)
+                                border.width: 1
+                                border.color: root.darkGlass ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.10)
+                                Text {
+                                    id: resetLabel
+                                    anchors.centerIn: parent
+                                    text: "Reset"
+                                    color: root.darkGlass ? "#F5F5F7" : "#1D1D1F"
+                                    font.family: root.fontFamily
+                                    font.pixelSize: 12
+                                }
+                                MouseArea { id: resetMa; anchors.fill: parent; onClicked: editorCropper.resetFraming() }
+                            }
+                        }
+
+                        Row {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            spacing: 10
+
+                            Rectangle {
+                                width: cancelLabel.width + 30; height: 28; radius: 8
+                                color: cancelMa.pressed ? Qt.rgba(1, 1, 1, 0.20) : Qt.rgba(1, 1, 1, 0.10)
+                                border.width: 1
+                                border.color: root.darkGlass ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.10)
+                                Text {
+                                    id: cancelLabel
+                                    anchors.centerIn: parent
+                                    text: "Cancel"
+                                    color: root.darkGlass ? "#F5F5F7" : "#1D1D1F"
+                                    font.family: root.fontFamily
+                                    font.pixelSize: 13
+                                }
+                                MouseArea { id: cancelMa; anchors.fill: parent; onClicked: root.cancelImageEdit() }
+                            }
+
+                            Rectangle {
+                                width: saveLabel.width + 30; height: 28; radius: 8
+                                color: saveMa.pressed ? Qt.darker(root.dock ? root.dock.accent : "#0A84FF", 1.18)
+                                                      : (root.dock ? root.dock.accent : "#0A84FF")
+                                Text {
+                                    id: saveLabel
+                                    anchors.centerIn: parent
+                                    text: "Save"
+                                    color: "white"
+                                    font.family: root.fontFamily
+                                    font.pixelSize: 13
+                                    font.weight: Font.Medium
+                                }
+                                MouseArea { id: saveMa; anchors.fill: parent; onClicked: root.saveImageEdit() }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     IpcHandler {
         target: "widgets"
         function refresh(): void { root.refresh(); }
@@ -793,6 +1103,8 @@ Scope {
         function setSize(id: string, size: string): void { root.setSize(id, size); }
         function setStyle(id: string, style: string): void { root.setStyle(id, style); }
         function setSource(id: string, src: string): void { root.setSource(id, src); }
+        function setFraming(id: string, zoom: real, offx: real, offy: real): void { root.setFraming(id, zoom, offx, offy); }
+        function editImage(id: string): void { root.openImageEditor(id); }
         function setMode(id: string, mode: string): void { root.setMode(id, mode); }
         function removeWidget(id: string): void { root.removeWidget(id); }
     }

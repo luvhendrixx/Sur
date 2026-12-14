@@ -13,7 +13,6 @@ cava
 chromium
 cliphist
 cmake
-cmatrix
 dmidecode
 easyeffects
 efibootmgr
@@ -93,7 +92,6 @@ ttf-liberation
 tumbler
 ufw
 unzip
-code
 uwsm
 vim
 vpl-gpu-rt
@@ -119,6 +117,8 @@ libnotify
 go
 uv
 git-delta
+
+
 # MacShell runtime deps (added Oct 2026)
 qt6-declarative
 wl-clipboard
@@ -129,25 +129,39 @@ blueman
 zenity
 inter-font
 ttf-nerd-fonts-symbols
+
+
 # MacLock deps (added Oct 2026)
 qt6-multimedia
 pipewire-audio
 curl
 upower
+
+
 # Terminal
 kitty
+
+
 # Dev tools
 ripgrep
 gopls
+
+
 # Pacman / boot housekeeping
 pacman-contrib
 kernel-modules-hook
+
+
 # CLI tools
 croc
 github-cli
 tldr
+
+
 # Icon conversion (icns2png, for macOS app icons)
 libicns
+
+
 # Easy Effects optional LV2 plugins (autotune, maximizer, EQ, ...)
 calf
 lsp-plugins-lv2
