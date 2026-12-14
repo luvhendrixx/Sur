@@ -19,7 +19,9 @@ hl.on("hyprland.start", function()
 	-- environment, then pull it in through the hyprland-session.target wrapper
 	-- — units gated on the graphical session (xdg-desktop-portal-gnome etc.)
 	-- depend on this. The wrapper lives in ~/.config/systemd/user/.
-	hl.exec_cmd("sh -c 'systemctl --user import-environment WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP; systemctl --user start hyprland-session.target'")
+	hl.exec_cmd(
+		"sh -c 'systemctl --user import-environment WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP; systemctl --user start hyprland-session.target'"
+	)
 	-- hl.exec_cmd("dunst") replaced with quickshell notifications
 	hl.exec_cmd("nm-applet")
 	hl.exec_cmd("wl-paste --type text --watch cliphist store")
@@ -32,7 +34,10 @@ hl.on("hyprland.start", function()
 	hl.exec_cmd("qs")
 	-- auto-cpufreq (systemd service) already switches governors on AC/battery by itself;
 	-- the old powerprofile-auto.sh drove powerprofilesctl, whose daemon is masked here.
-	hl.exec_cmd("hypridle")    -- idle → MacLock (see hypridle.conf)
+	hl.exec_cmd("hypridle") -- idle → MacLock (see hypridle.conf)
+	-- easyeffects startup on boot
+	hl.exec_cmd("dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP")
+	hl.exec_cmd("sleep 3 && easyeffects --gapplication-service")
 end)
 
 ---- ENVIRONMENT VARIABLES ----
