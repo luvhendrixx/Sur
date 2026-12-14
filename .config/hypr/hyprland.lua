@@ -6,7 +6,7 @@
 local home = os.getenv("HOME")
 
 mainMod = "SUPER"
-terminal = "kitty"
+terminal = "ghostty"
 menu = "rofi -show drun"
 fileManager = "nautilus"
 browser = "zen-browser"

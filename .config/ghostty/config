@@ -1,39 +1,49 @@
-# --- Font ---
+# Font
 font-family = JetBrainsMono Nerd Font
 font-size = 10
 
-# --- Window ---
-confirm-close-surface = false
-window-save-state = never
+# Background
+background-opacity = 0.55
+background-blur = 20
+
+# Window
 window-padding-x = 10
 window-padding-y = 8
+window-save-state = never
+confirm-close-surface = false
+scrollbar = never
 
-# --- Transparency / blur ---
-background-opacity = 0.55
-background-blur = 1
-
-# --- Cursor ---
+# Cursor
 cursor-style = block
 cursor-style-blink = false
+shell-integration-features = no-cursor
 
-# --- Shell integration ---
-shell-integration = detect
-
-# --- Quality of life ---
-scrollback-limit = 10000000
+# Behaviour
 copy-on-select = clipboard
 mouse-hide-while-typing = true
-bell-features = no-audio
-
-# --- Ctrl+L: wipe scrollback too, then let the shell redraw the prompt ---
 keybind = ctrl+l=clear_screen
-keybind = chain=text:\x0c
 
-# --- Colors (matugen) ---
-config-file = ?matugen.conf
-# or use a bundled theme instead:
-# theme = Adwaita Dark
+# Colors
+background = #000000
+foreground = #deddda
+selection-background = #1c1c1c
+selection-foreground = #c0bfbc
+cursor-color = #deddda
+cursor-text = #000000
 
-# --- Your existing shader settings ---
-custom-shader = shaders/cursor_smear.glsl
-custom-shader-animation = always
+palette = 0=#000000
+palette = 1=#ed333b
+palette = 2=#57e389
+palette = 3=#ff7800
+palette = 4=#62a0ea
+palette = 5=#9141ac
+palette = 6=#5bc8af
+palette = 7=#deddda
+palette = 8=#9a9996
+palette = 9=#f66151
+palette = 10=#8ff0a4
+palette = 11=#ffa348
+palette = 12=#99c1f1
+palette = 13=#dc8add
+palette = 14=#93ddc2
+palette = 15=#f6f5f4
