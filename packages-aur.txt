@@ -28,5 +28,6 @@ webapp-manager
 omasnap-bin
 spotify
 zen-browser-bin
-helium-browser-bin
+typora
+visual-studio-code-bin
 

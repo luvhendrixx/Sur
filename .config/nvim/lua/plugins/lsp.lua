@@ -20,9 +20,6 @@ return {
       },
       -- Rounded border for hover windows
       handlers = {
-        ["textDocument/hover"] = vim.lsp.with(vim.lsp.handlers.hover, {
-          border = "rounded",
-        }),
         -- Suppress Pyright's per-keystroke progress notifications
         ["$/progress"] = function() end,
         -- Suppress Pyright's "Analyzing..." showMessage notifications
