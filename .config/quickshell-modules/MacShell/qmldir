@@ -7,6 +7,7 @@ CalendarWidget 1.0 CalendarWidget.qml
 ClockWidget 1.0 ClockWidget.qml
 PlayerWidget 1.0 PlayerWidget.qml
 ImageWidget 1.0 ImageWidget.qml
+ImageCropper 1.0 ImageCropper.qml
 WidgetVisual 1.0 WidgetVisual.qml
 WeatherIcon 1.0 WeatherIcon.qml
 MarqueeText 1.0 MarqueeText.qml

@@ -11,6 +11,9 @@ Item {
     property string wsize: "small"
     property string wmode: "auto"
     property string wsrc: ""             // image widget: path of the picture
+    property real wzoom: 1.0             // image widget: non-destructive crop framing
+    property real woffx: 0.0
+    property real woffy: 0.0
     property real sx: 0                  // position on the screen (the glass uses it to find the wallpaper behind the widget)
     property real sy: 0
     property string sname: ""            // screen name
@@ -161,6 +164,9 @@ Item {
                 fam: host.fontFamily
                 screenX: v.sx; screenY: v.sy
                 source: host.fileUrl(v.wsrc)
+                zoom: v.wzoom
+                offX: v.woffx
+                offY: v.woffy
                 darkGlass: host.darkGlass
                 editing: host.editing
             }

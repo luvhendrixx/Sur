@@ -1015,10 +1015,6 @@ Scope {
                 property int bump: 0
 
                 property string pickedSource: ""        // file url of the picture being cropped
-                property real zoom: 1
-                property real panX: 0
-                property real panY: 0
-                property real baseScale: 0              // cover-fit scale at zoom 1 (most zoomed-out)
                 property string statusText: ""
 
                 readonly property int vsize: 204        // crop circle diameter on screen
@@ -1027,9 +1023,6 @@ Scope {
                 // LockScreen.qml's 84 * u, so what you see here is what the lock screen shows
                 readonly property int avatarPx: Math.round(84 * Math.max(0.6,
                     (prefsWindow.screen ? prefsWindow.screen.height : 1200) / 1200))
-                // scale used only on the off-screen save stage (native-res 512² copy)
-                readonly property real saveScale: pane.imgW > 0
-                    ? Math.max(pane.outSize / pane.imgW, pane.outSize / pane.imgH) : 1
 
                 // ── avatar picker: the regular OS file chooser ──
                 // Opens the freedesktop portal FileChooser (xdg-desktop-portal-gtk —
@@ -1042,50 +1035,9 @@ Scope {
                 // then read the chosen uri out of the signal that answers it.
                 property bool picking: false       // chooser is in flight
 
-                // ── aspect probe: this quickshell build doesn't expose
-                // Image.naturalWidth to QML (reads come back undefined), so load one
-                // downscaled copy and use its decoded pixel size for cover-fit math.
-                // Setting only ONE sourceSize dimension keeps the natural aspect exact.
-                Item {
-                    width: 0; height: 0
-                    Image {
-                        id: cropAspect
-                        visible: false
-                        source: pane.pickedSource
-                        asynchronous: true
-                        sourceSize.width: 1024
-                        onStatusChanged: {
-                            if (cropAspect.status === Image.Ready) {
-                                pane.refit();
-                                pane.clampPan();
-                            }
-                        }
-                    }
-                }
-
-                readonly property real imgW: cropAspect.width
-                readonly property real imgH: cropAspect.height
-
-                function setZoom(z) {
-                    zoom = Math.max(1, Math.min(3, z));
-                    clampPan();
-                }
-                // the image must keep covering the circle
-                function clampPan() {
-                    if (pane.imgW <= 0 || baseScale <= 0) return;
-                    var dw = pane.imgW * baseScale * zoom;
-                    var dh = pane.imgH * baseScale * zoom;
-                    var limX = Math.max(0, (dw - pane.vsize) / 2);
-                    var limY = Math.max(0, (dh - pane.vsize) / 2);
-                    panX = Math.max(-limX, Math.min(limX, panX));
-                    panY = Math.max(-limY, Math.min(limY, panY));
-                }
-                // cover-fit scale for the CURRENT view size (recomputes when the view
-                // briefly becomes 512² so the saved square is the native-res crop)
-                function refit() {
-                    if (pane.imgW > 0)
-                        baseScale = Math.max(pane.vsize / pane.imgW, pane.vsize / pane.imgH);
-                }
+                // ── aspect probe / crop / zoom: shared viewport (ImageCropper.qml)
+                // it decodes one downscaled copy for the natural aspect (this
+                // Quickshell build doesn't expose Image.naturalWidth to QML).
                 function setPicked(url) {
                     // GIFs slip past the chooser filter with "All Files" — screen them here
                     if (/\.(gif|apng)$/i.test(url.split("?")[0])) {
@@ -1093,7 +1045,6 @@ Scope {
                         return;
                     }
                     pickedSource = url;
-                    zoom = 1; panX = 0; panY = 0; baseScale = 0;
                     statusText = "";
                 }
 
@@ -1144,13 +1095,14 @@ Scope {
                     onTriggered: root.prefsFlick.contentY = Math.max(0, root.prefsFlick.contentHeight - root.prefsFlick.height)
                 }
                 function saveAvatar() {
-                    if (pickedSource === "" || pane.imgW <= 0) return;
+                    if (pickedSource === "" || !cropper.hasImage) return;
                     statusText = "Saving…";
                     // framing of the 512² save square in probe-pixel space
-                    var w = pane.imgW * pane.saveScale * pane.zoom;
-                    var h = pane.imgH * pane.saveScale * pane.zoom;
-                    var ix = (pane.outSize - w) / 2 + pane.panX * (pane.outSize / pane.vsize);
-                    var iy = (pane.outSize - h) / 2 + pane.panY * (pane.outSize / pane.vsize);
+                    var saveScale = Math.max(pane.outSize / cropper.imgW, pane.outSize / cropper.imgH);
+                    var w = cropper.imgW * saveScale * cropper.zoom;
+                    var h = cropper.imgH * saveScale * cropper.zoom;
+                    var ix = (pane.outSize - w) / 2 + cropper.panX * (pane.outSize / cropper.cropW);
+                    var iy = (pane.outSize - h) / 2 + cropper.panY * (pane.outSize / cropper.cropH);
                     var u0 = (0 - ix) / w;
                     var v0 = (0 - iy) / h;
                     var u1 = (pane.outSize - ix) / w;
@@ -1402,7 +1354,7 @@ Scope {
                 SLabel {
                     t: pal
                     visible: pane.pickedSource !== ""
-                    text: "Position & size — drag inside the circle, roll the mouse wheel or use the slider to zoom"
+                    text: "Position & size — drag inside the circle, scroll or pinch to zoom (1–5×), double-click to reset"
                 }
 
                 SCard {
@@ -1411,93 +1363,77 @@ Scope {
                     Item {
                         width: parent.width
                         height: pane.vsize + 28
+
                         // crop circle: what you see is exactly what gets saved
-                        Item {
-                            id: cropViewport
+                        ImageCropper {
+                            id: cropper
                             x: 20
-                            y: 20
-                            width: pane.vsize; height: pane.vsize
-                            Image {
-                                id: cropImg
-                                source: pane.pickedSource
-                                x: (parent.width - width) / 2 + pane.panX
-                                y: (parent.height - height) / 2 + pane.panY
-                                width: pane.imgW * pane.baseScale * pane.zoom
-                                height: pane.imgH * pane.baseScale * pane.zoom
-                                fillMode: Image.Stretch
-                                smooth: true; mipmap: true
-                                asynchronous: false
-                                onStatusChanged: {
-                                    if (cropImg.status === Image.Ready) {
-                                        pane.refit();
-                                        pane.clampPan();
-                                    }
-                                }
-                            }
-                            layer.enabled: true
-                            layer.smooth: true
-                            layer.effect: MultiEffect {
-                                maskEnabled: true
-                                maskSource: cropMask
-                                maskThresholdMin: 0.5
-                                maskSpreadAtMin: 1.0
-                            }
-                            Item {
-                                id: cropMask
-                                anchors.fill: parent
-                                visible: false
-                                layer.enabled: true
-                                layer.smooth: true
-                                Rectangle { anchors.fill: parent; radius: width / 2; color: "black" }
-                            }
-                            Rectangle {
-                                anchors.fill: parent; radius: width / 2
-                                color: "transparent"
-                                border.width: 1; border.color: pal.cardBorder
-                            }
-                            MouseArea {
-                                id: cropDrag
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.OpenHandCursor
-                                acceptedButtons: Qt.LeftButton
-                                property real lastX: 0
-                                property real lastY: 0
-                                onPressed: (mouse) => {
-                                    lastX = mouse.x; lastY = mouse.y;
-                                    cursorShape = Qt.ClosedHandCursor;
-                                }
-                                onReleased: cursorShape = Qt.OpenHandCursor
-                                onPositionChanged: (mouse) => {
-                                    if (!pressed) return;
-                                    pane.panX += mouse.x - lastX;
-                                    pane.panY += mouse.y - lastY;
-                                    lastX = mouse.x; lastY = mouse.y;
-                                    pane.clampPan();
-                                }
-                                onWheel: (wheel) => {
-                                    pane.setZoom(pane.zoom * (wheel.angleDelta.y > 0 ? 1.08 : 1 / 1.08));
-                                    wheel.accepted = true;
-                                }
-                            }
+                            y: (parent.height - height) / 2
+                            cropW: pane.vsize
+                            cropH: pane.vsize
+                            shape: "circle"
+                            source: pane.pickedSource
+                            borderColor: pal.cardBorder
+                            minZoom: 1
+                            maxZoom: 5
                         }
+
                         Column {
-                            x: cropViewport.width + cropViewport.x + 20
-                            anchors.top: cropViewport.top
+                            id: cropControls
+                            x: cropper.x + cropper.width + 20
+                            y: (parent.height - implicitHeight) / 2
                             width: parent.width - x - 20
-                            spacing: 12
-                            SSlider {
-                                t: pal
-                                width: Math.min(260, parent.width - 8)
-                                from: 1; to: 3; stepSize: 0.01
-                                value: pane.zoom
-                                onMoved: value => { pane.zoom = value; pane.clampPan(); }
+                            spacing: 10
+
+                            Row {
+                                width: parent.width
+                                spacing: 8
+                                SButton {
+                                    t: pal
+                                    text: "−"
+                                    width: 30
+                                    onClicked: cropper.zoomOut()
+                                }
+                                SSlider {
+                                    t: pal
+                                    width: Math.min(260, parent.width - 92)
+                                    from: 1
+                                    to: 5
+                                    stepSize: 0.01
+                                    value: cropper.zoom
+                                    onMoved: value => cropper.setZoom(value)
+                                }
+                                SButton {
+                                    t: pal
+                                    text: "+"
+                                    width: 30
+                                    onClicked: cropper.zoomIn()
+                                }
                             }
+
+                            Row {
+                                spacing: 10
+                                Text {
+                                    width: 44
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    horizontalAlignment: Text.AlignHCenter
+                                    text: Math.round(cropper.zoom * 100) + "%"
+                                    color: pal.text2
+                                    font.family: pal.fam; font.pixelSize: 12
+                                }
+                                SButton {
+                                    t: pal
+                                    text: "Reset"
+                                    onClicked: cropper.resetFraming()
+                                }
+                            }
+
                             Text {
-                                text: "Drag to position · zoom 1–3×"
+                                text: "Drag to position · wheel or pinch to zoom"
                                 color: pal.text2
                                 font.family: pal.fam; font.pixelSize: 12
                             }
+
                             Row {
                                 spacing: 8
                                 SButton { t: pal; text: "Save Avatar"; onClicked: pane.saveAvatar() }
