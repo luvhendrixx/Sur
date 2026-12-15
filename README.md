@@ -36,6 +36,8 @@ _A minimal setup focused on a balance of performance, aesthetics, productivity a
 
 ## Installation
 
+Tho make sure you have **yay** installed first or else you'll miss some pkgs and have to re-run the install script AGAIN!!
+
 ```bash
 git clone git@github.com:luvhendrixx/Sur.git ~/dotfiles
 cd ~/dotfiles
