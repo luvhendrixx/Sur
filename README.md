@@ -20,6 +20,9 @@ _A minimal setup focused on a balance of performance, aesthetics, productivity a
 - Shell - zsh + starship
 
 - Reminders — `ALT + R` opens a Liquid Glass reminder popover (name + duration or clock time, AM/PM or 24-hour), with a menu-bar icon, Control Center tile, due alerts (snooze / done) and a Settings → Reminders pane. Saved to `~/.config/macbar/reminders.json`. Future reminders survive reboot; overdue unacknowledged ones re-alert once after login.
+- Caffeine — an optional coffee icon in the right-side status cluster (System Settings → Menu Bar → Top Bar Widgets). Click it to keep the computer awake; it glows while active, and shares its state with the Control Center's Keep Awake tile.
+- Status icon ordering — drag any icon on the right side of the menu bar left or right to rearrange the cluster; the order is saved to `~/.config/macbar/settings.json` (System Settings → Menu Bar → Status icon order resets it).
+- Image framing — in the desktop Image widget's **Edit Image…** dialog, drag the picture or use the on-screen arrow pad (or the arrow keys) to move it left / right / up / down, scroll or pinch to zoom, double-click to reset. The same arrow pad is in the avatar cropper in Settings.
 - Lock-screen notifications — MacLock mirrors the latest notifications as normal glass cards (app, icon, time; previews stay hidden like macOS) and shows the next reminder as a live countdown, with Snooze / Done actions when one is due.
 
 - Btfs file system

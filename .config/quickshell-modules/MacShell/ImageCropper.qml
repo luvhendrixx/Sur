@@ -30,6 +30,7 @@ Item {
     property real zoom: 1.0
     property real panX: 0.0               // px; 0 = centered in the crop
     property real panY: 0.0
+    property real nudgeStep: 12           // px per arrow / keyboard nudge
     property real baseScale: 0            // cover-fit scale at zoom 1
     readonly property real imgW: probe.width
     readonly property real imgH: probe.height
@@ -96,6 +97,19 @@ Item {
     function zoomBy(factor, pivotX, pivotY) { setZoom(zoom * factor, pivotX, pivotY); }
     function zoomIn() { zoomBy(1.25); }
     function zoomOut() { zoomBy(1 / 1.25); }
+    // arrow-pad / keyboard panning: move the picture in that direction, clamped
+    // so the crop stays fully covered (same limits as dragging)
+    function nudge(dx, dy) {
+        if (!hasImage) return;
+        panX += dx;
+        panY += dy;
+        clampPan();
+        framingChanged();
+    }
+    function nudgeLeft() { nudge(-nudgeStep, 0); }
+    function nudgeRight() { nudge(nudgeStep, 0); }
+    function nudgeUp() { nudge(0, -nudgeStep); }
+    function nudgeDown() { nudge(0, nudgeStep); }
     function resetFraming() {
         _hasPending = false;
         zoom = minZoom;

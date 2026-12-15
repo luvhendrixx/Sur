@@ -553,7 +553,7 @@ Scope {
             { id: "dock",       name: "Dock",         glyph: "dock",       c1: "#4FA8FF", c2: "#0A6CFF",
               keys: "size icon magnification zoom spacing margin distance edge position top left right bottom side behaviour behavior hide delay labels tooltip indicators bounce trash trashcan display monitor preview thumbnail applications apps pinned keep reset" },
             { id: "menubar",    name: "Menu Bar",     glyph: "menubar",    c1: "#7D7AFF", c2: "#4B48D6",
-              keys: "panel bar height clock date seconds 24 hour workspace number help battery tray search spotlight week monday style liquid bluetooth widget" },
+              keys: "panel bar height clock date seconds 24 hour workspace number help battery tray search spotlight week monday style liquid bluetooth widget caffeine coffee keep awake sleep inhibit arrange order reorder drag icon status" },
             { id: "appearance", name: "Appearance",   glyph: "appearance", c1: "#636366", c2: "#1C1C1E",
               keys: "theme dark light mode accent color glass liquid apple style translucency blur corner radius font" },
             { id: "widgets",    name: "Widgets",      glyph: "widgets",    c1: "#FF6482", c2: "#FF375F",
@@ -1354,7 +1354,7 @@ Scope {
                 SLabel {
                     t: pal
                     visible: pane.pickedSource !== ""
-                    text: "Position & size — drag inside the circle, scroll or pinch to zoom (1–5×), double-click to reset"
+                    text: "Position & size — drag inside the circle or use the arrows, scroll or pinch to zoom (1–5×), double-click to reset"
                 }
 
                 SCard {
@@ -1428,8 +1428,18 @@ Scope {
                                 }
                             }
 
+                            // move the picture left / right / up / down (hold an arrow to keep panning)
+                            ImageNudgePad {
+                                cropper: cropper
+                                fg: pal.text
+                                fill: pal.button
+                                fillPressed: pal.buttonPressed
+                                stroke: pal.buttonBorder
+                                fontFamily: pal.fam
+                            }
+
                             Text {
-                                text: "Drag to position · wheel or pinch to zoom"
+                                text: "Drag or use the arrows to position · wheel or pinch to zoom"
                                 color: pal.text2
                                 font.family: pal.fam; font.pixelSize: 12
                             }
@@ -1694,6 +1704,11 @@ Scope {
                         SSwitch { t: pal; checked: root.bar ? root.bar.barWidgetEnabled("reminders") : true; onToggled: v => { if (root.bar) root.bar.setBarWidget("reminders", v); } }
                     }
                     SRow {
+                        t: pal; title: "Caffeine"
+                        subtitle: "Coffee icon in the status cluster; click it to keep the computer awake (the icon glows while active)"
+                        SSwitch { t: pal; checked: root.bar ? root.bar.barWidgetEnabled("caffeine") : false; onToggled: v => { if (root.bar) root.bar.setBarWidget("caffeine", v); } }
+                    }
+                    SRow {
                         t: pal; title: "Wi-Fi and network"
                         SSwitch { t: pal; checked: root.bar ? root.bar.barWidgetEnabled("wifi") : true; onToggled: v => { if (root.bar) root.bar.setBarWidget("wifi", v); } }
                     }
@@ -1712,6 +1727,16 @@ Scope {
                     SRow {
                         t: pal; title: "Clock and calendar"
                         SSwitch { t: pal; checked: root.bar ? root.bar.barWidgetEnabled("clock") : true; onToggled: v => { if (root.bar) root.bar.setBarWidget("clock", v); } }
+                    }
+                    SRow {
+                        t: pal
+                        title: "Status icon order"
+                        subtitle: "Drag any status icon in the menu bar left or right to move it — the order is remembered"
+                        SButton {
+                            t: pal
+                            text: "Reset order"
+                            onClicked: if (root.bar) root.bar.resetRightOrder();
+                        }
                     }
                 }
 
