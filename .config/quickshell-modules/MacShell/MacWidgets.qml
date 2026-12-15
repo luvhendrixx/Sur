@@ -902,6 +902,11 @@ Scope {
             mask: Region { item: editorUi }
 
             Shortcut { sequence: "Escape"; onActivated: root.cancelImageEdit() }
+            // arrow keys nudge the picture while the editor is open (the layer has keyboard focus)
+            Shortcut { sequence: "Left"; enabled: root.imageEditId !== ""; onActivated: editorCropper.nudgeLeft() }
+            Shortcut { sequence: "Right"; enabled: root.imageEditId !== ""; onActivated: editorCropper.nudgeRight() }
+            Shortcut { sequence: "Up"; enabled: root.imageEditId !== ""; onActivated: editorCropper.nudgeUp() }
+            Shortcut { sequence: "Down"; enabled: root.imageEditId !== ""; onActivated: editorCropper.nudgeDown() }
 
             Item {
                 id: editorUi
@@ -935,7 +940,7 @@ Scope {
                             font.weight: Font.DemiBold
                         }
                         Text {
-                            text: "Drag to reposition · scroll or pinch to zoom · double-click to reset"
+                            text: "Drag or use the arrow pad to reposition · scroll or pinch to zoom · double-click to reset"
                             color: root.darkGlass ? Qt.rgba(1, 1, 1, 0.56) : Qt.rgba(0, 0, 0, 0.52)
                             font.family: root.fontFamily
                             font.pixelSize: 12
@@ -1050,6 +1055,17 @@ Scope {
                                 }
                                 MouseArea { id: resetMa; anchors.fill: parent; onClicked: editorCropper.resetFraming() }
                             }
+                        }
+
+                        // move the picture left / right / up / down (or use the arrow keys)
+                        ImageNudgePad {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            cropper: editorCropper
+                            fg: root.darkGlass ? "#F5F5F7" : "#1D1D1F"
+                            fill: root.darkGlass ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.06)
+                            fillPressed: root.darkGlass ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(0, 0, 0, 0.14)
+                            stroke: root.darkGlass ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.10)
+                            fontFamily: root.fontFamily
                         }
 
                         Row {

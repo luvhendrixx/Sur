@@ -167,10 +167,13 @@ Scope {
 
     readonly property var settingKeys: ["barEnabled", "darkMode", "accent", "fontFamily", "barHeight", "glassOpacity",
         "barStyle", "glassRim", "glassGrain", "glassLiquid", "glassBlur", "barBgOpacity", "glassRealtime", "glassDebug", "wallpaperPath", "use24h", "showDate",
-        "showSeconds", "showWorkspaceNumber", "showBatteryPercent", "showTray", "showEasyEffects", "showSearch", "webSearchEngine", "barLogoMode", "barCustomLogoPath", "barWidgets", "weekStartsMonday", "terminal", "launcher",
+        "showSeconds", "showWorkspaceNumber", "showBatteryPercent", "showTray", "showEasyEffects", "showSearch", "webSearchEngine", "barLogoMode", "barCustomLogoPath", "barWidgets", "rightOrder", "weekStartsMonday", "terminal", "launcher",
         "filesCmd", "clipboardCmd", "appUsage", "spHiddenApps", "clipHistory", "clipAutoPaste", "emojiRecent", "powerMode", "screenshotDir", "screenshotSave", "screenshotClipboard", "screenshotNotify", "nightTemp", "ccControls", "ccMigRec", "ccMigRem", "remMigBar", "remShowBadge", "wallpaperDir", "wallpaperFavs", "wallpaperCmd"]
     // Optional bar widgets; tray and Spotlight use their existing showTray/showSearch settings.
     property var barWidgets: ["appleMenu", "appMenus", "volume", "keyboard", "reminders", "notifications", "bluetooth", "privacy", "controlCenter", "clock"]
+    // Order of the built-in right-side menu bar icons (drag any of them to rearrange; saved in settings.json).
+    // The system tray stays to the left of these.
+    property var rightOrder: ["bluetooth", "volume", "keyboard", "battery", "caffeine", "reminders", "notifications", "wifi", "search", "controlCenter", "clock"]
     function barWidgetEnabled(id) { return barWidgets.indexOf(id) >= 0; }
     function resolvedBarLogoUrl() {
         var p = String(barCustomLogoPath || "").trim();
@@ -3120,9 +3123,23 @@ Scope {
         barLogoMode = "apple"; barCustomLogoPath = "";
         terminal = "";                          // back to auto-detect
         barWidgets = ["appleMenu", "appMenus", "volume", "keyboard", "reminders", "notifications", "wifi", "bluetooth", "privacy", "controlCenter", "clock"];
+        rightOrder = ["bluetooth", "volume", "keyboard", "battery", "caffeine", "reminders", "notifications", "wifi", "search", "controlCenter", "clock"];
         ccControls = ccDefault.slice();
         remShowBadge = true;
     }
+    readonly property var rightIconIds: ["bluetooth", "volume", "keyboard", "battery", "caffeine", "reminders", "notifications", "wifi", "search", "controlCenter", "clock"]
+    // keep a saved order usable when an icon is added/removed between versions: drop unknown ids, append missing ones
+    function normalizedRightOrder(list) {
+        var src = (list instanceof Array) ? list : [], out = [], seen = {};
+        for (var i = 0; i < src.length; i++) {
+            var id = String(src[i]);
+            if (rightIconIds.indexOf(id) >= 0 && !seen[id]) { seen[id] = true; out.push(id); }
+        }
+        for (var j = 0; j < rightIconIds.length; j++) if (!seen[rightIconIds[j]]) out.push(rightIconIds[j]);
+        return out;
+    }
+    // "Reset order" in Settings → Menu Bar
+    function resetRightOrder() { rightOrder = rightIconIds.slice(); }
 
     // inherit look from macdock first, then macbar's own file wins
     FileView {
@@ -3145,6 +3162,7 @@ Scope {
         printErrors: false
         onLoaded: {
             try { root.applySettings(JSON.parse(text()), root.settingKeys); } catch (err) { }
+            root.rightOrder = root.normalizedRightOrder(root.rightOrder);
             var migrated = false;
             if (!root.ccMigRec) {
                 root.ccMigRec = true;
@@ -4670,81 +4688,162 @@ Scope {
                     }
 
                     // ── right: tray, status items, control center, clock ──
-                    Row {
+                    Item {
                         id: rightRow
                         anchors.right: parent.right
                         anchors.rightMargin: 6
                         anchors.verticalCenter: parent.verticalCenter
                         height: 28
+                        width: trayRow.width + rightRow.builtinWidth()
                         transformOrigin: Item.Right
                         scale: root.barWidgetScale
-                        spacing: 0
+                        property string dragId: ""
 
-                        // tray
-                        Repeater {
-                            model: root.showTray ? SystemTray.items : null
-                            delegate: Item {
-                                id: tray
-                                required property var modelData
-                                readonly property bool trayIsEasyEffects:
-                                    String(tray.modelData.id || "").toLowerCase().indexOf("easyeffects") >= 0
-                                readonly property bool trayHidden: tray.trayIsEasyEffects && !root.showEasyEffects
-                                width: tray.trayHidden ? 0 : 26
-                                height: 28
-                                visible: !tray.trayHidden
+                        function rightItem(id) {
+                            if (id === "bluetooth") return btBtn;
+                            if (id === "volume") return volBtn;
+                            if (id === "keyboard") return kbBtn;
+                            if (id === "battery") return batBtn;
+                            if (id === "caffeine") return caffBtn;
+                            if (id === "reminders") return remBtn;
+                            if (id === "notifications") return bellBtn;
+                            if (id === "wifi") return wifiBtn;
+                            if (id === "search") return searchBtn;
+                            if (id === "controlCenter") return ccBtn;
+                            if (id === "clock") return clockBtn;
+                            return null;
+                        }
+                        function builtinWidth() {
+                            var n = 0;
+                            for (var i = 0; i < root.rightOrder.length; i++) {
+                                var it = rightRow.rightItem(root.rightOrder[i]);
+                                if (it) n += it.width;
+                            }
+                            return n;
+                        }
+                        function iconX(id) {
+                            var x = 0;
+                            for (var i = 0; i < root.rightOrder.length; i++) {
+                                var rid = root.rightOrder[i];
+                                if (rid === id) return x;
+                                var it = rightRow.rightItem(rid);
+                                if (it) x += it.width;
+                            }
+                            return x;
+                        }
+                        function slotX(id) { return trayRow.width + rightRow.iconX(id); }
+                        function beginDrag(id) { dragId = id; }
+                        function dragTo(id, sceneX) {
+                            if (dragId !== id) return;
+                            var localX = rightRow.mapFromItem(null, sceneX, 0).x;
+                            var order = root.rightOrder;
+                            var from = order.indexOf(id);
+                            if (from < 0) return;
+                            // insertion index in the current row, then compensate for removing the dragged icon
+                            var x = trayRow.width, to = order.length;
+                            for (var i = 0; i < order.length; i++) {
+                                var it = rightRow.rightItem(order[i]);
+                                var w = it ? it.width : 0;
+                                if (localX < x + w / 2) { to = i; break; }
+                                x += w;
+                            }
+                            if (to > from) to--;
+                            to = Math.max(0, Math.min(order.length - 1, to));
+                            if (to !== from) {
+                                var arr = order.slice();
+                                arr.splice(from, 1);
+                                arr.splice(to, 0, id);
+                                root.rightOrder = arr;
+                            }
+                            // follow the pointer, but keep the dragged icon inside the cluster so it
+                            // cannot be flung across the screen when the pointer wanders off
+                            var item = rightRow.rightItem(id);
+                            if (item) {
+                                var left = trayRow.width;
+                                var right = trayRow.width + rightRow.builtinWidth() - item.width;
+                                var want = Math.max(left, Math.min(right, localX - item.width / 2));
+                                item.dragOffset = want - item.x;
+                            }
+                        }
+                        function endDrag(id) {
+                            if (dragId !== id) return;
+                            var it = rightRow.rightItem(id);
+                            if (it) it.dragOffset = 0;
+                            dragId = "";
+                        }
 
-                                // SystemTrayItem.icon is an image://icon/<name> URL. Quickshell
-                                // paints a magenta/black checkerboard for names missing from the
-                                // icon theme (Easy Effects' "dialog-information" attention icon is
-                                // one), so fall back to one of our own monochrome glyphs instead.
-                                readonly property string trayIconUrl: tray.modelData.icon || ""
-                                readonly property bool trayPathIcon: tray.trayIconUrl.indexOf("?path=") !== -1
-                                readonly property string trayIconName: {
-                                    var p = "image://icon/";
-                                    if (tray.trayIconUrl.indexOf(p) !== 0) return "";
-                                    var rest = tray.trayIconUrl.substring(p.length);
-                                    var q = rest.indexOf("?");
-                                    return q < 0 ? rest : rest.substring(0, q);
-                                }
-                                readonly property bool trayIconKnown: tray.trayPathIcon ||
-                                    (tray.trayIconName !== "" && Quickshell.hasThemeIcon(tray.trayIconName))
-                                readonly property string trayFallback: tray.trayIsEasyEffects
-                                    ? "easyeffects" : "appstore"
+                        // The system tray stays at the left edge of the right cluster; the built-in
+                        // status icons after it are the draggable, reorderable ones.
+                        Row {
+                            id: trayRow
+                            height: 28
+                            spacing: 0
+                            // tray
+                            Repeater {
+                                model: root.showTray ? SystemTray.items : null
+                                delegate: Item {
+                                    id: tray
+                                    required property var modelData
+                                    readonly property bool trayIsEasyEffects:
+                                        String(tray.modelData.id || "").toLowerCase().indexOf("easyeffects") >= 0
+                                    readonly property bool trayHidden: tray.trayIsEasyEffects && !root.showEasyEffects
+                                    width: tray.trayHidden ? 0 : 26
+                                    height: 28
+                                    visible: !tray.trayHidden
 
-                                Rectangle {
-                                    anchors.centerIn: parent
-                                    width: parent.width - 2
-                                    height: parent.height - 6
-                                    radius: 6
-                                    color: (ui.pop === "tray" && ui.trayItem === tray.modelData) ? pal.hover : "transparent"
-                                }
-                                Image {
-                                    anchors.centerIn: parent
-                                    width: 16; height: 16
-                                    visible: tray.trayIconKnown
-                                    source: tray.trayIconKnown ? tray.trayIconUrl : ""
-                                    sourceSize: Qt.size(32, 32)
-                                    fillMode: Image.PreserveAspectFit
-                                    smooth: true
-                                }
-                                Glyph {
-                                    anchors.centerIn: parent
-                                    width: 15; height: 15
-                                    visible: !tray.trayIconKnown
-                                    kind: tray.trayFallback
-                                    color: pal.fg
-                                }
-                                MouseArea {
-                                    anchors.fill: parent
-                                    acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
-                                    onClicked: mouse => {
-                                        var p = tray.mapToItem(ui, 0, 0);
-                                        if (mouse.button === Qt.RightButton || (mouse.button === Qt.LeftButton && tray.modelData.onlyMenu))
-                                            ui.openTray(tray.modelData, p.x);
-                                        else if (mouse.button === Qt.MiddleButton)
-                                            tray.modelData.secondaryActivate();
-                                        else
-                                            tray.modelData.activate();
+                                    // SystemTrayItem.icon is an image://icon/<name> URL. Quickshell
+                                    // paints a magenta/black checkerboard for names missing from the
+                                    // icon theme (Easy Effects' "dialog-information" attention icon is
+                                    // one), so fall back to one of our own monochrome glyphs instead.
+                                    readonly property string trayIconUrl: tray.modelData.icon || ""
+                                    readonly property bool trayPathIcon: tray.trayIconUrl.indexOf("?path=") !== -1
+                                    readonly property string trayIconName: {
+                                        var p = "image://icon/";
+                                        if (tray.trayIconUrl.indexOf(p) !== 0) return "";
+                                        var rest = tray.trayIconUrl.substring(p.length);
+                                        var q = rest.indexOf("?");
+                                        return q < 0 ? rest : rest.substring(0, q);
+                                    }
+                                    readonly property bool trayIconKnown: tray.trayPathIcon ||
+                                        (tray.trayIconName !== "" && Quickshell.hasThemeIcon(tray.trayIconName))
+                                    readonly property string trayFallback: tray.trayIsEasyEffects
+                                        ? "easyeffects" : "appstore"
+
+                                    Rectangle {
+                                        anchors.centerIn: parent
+                                        width: parent.width - 2
+                                        height: parent.height - 6
+                                        radius: 6
+                                        color: (ui.pop === "tray" && ui.trayItem === tray.modelData) ? pal.hover : "transparent"
+                                    }
+                                    Image {
+                                        anchors.centerIn: parent
+                                        width: 16; height: 16
+                                        visible: tray.trayIconKnown
+                                        source: tray.trayIconKnown ? tray.trayIconUrl : ""
+                                        sourceSize: Qt.size(32, 32)
+                                        fillMode: Image.PreserveAspectFit
+                                        smooth: true
+                                    }
+                                    Glyph {
+                                        anchors.centerIn: parent
+                                        width: 15; height: 15
+                                        visible: !tray.trayIconKnown
+                                        kind: tray.trayFallback
+                                        color: pal.fg
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+                                        onClicked: mouse => {
+                                            var p = tray.mapToItem(ui, 0, 0);
+                                            if (mouse.button === Qt.RightButton || (mouse.button === Qt.LeftButton && tray.modelData.onlyMenu))
+                                                ui.openTray(tray.modelData, p.x);
+                                            else if (mouse.button === Qt.MiddleButton)
+                                                tray.modelData.secondaryActivate();
+                                            else
+                                                tray.modelData.activate();
+                                        }
                                     }
                                 }
                             }
@@ -4753,14 +4852,37 @@ Scope {
                         // Bluetooth has its own optional widget; it remains visible when the radio is off.
                         Item {
                             id: btBtn
+                            x: rightRow.slotX("bluetooth")
+                            property real dragOffset: 0
+                            z: rightRow.dragId === "bluetooth" ? 50 : 0
+                            scale: rightRow.dragId === "bluetooth" ? 1.08 : 1
+                            transform: Translate { x: btBtn.dragOffset }
+                            Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                             visible: root.barWidgetEnabled("bluetooth")
                             width: root.barWidgetEnabled("bluetooth") ? 26 : 0; height: 28
                             Glyph { anchors.centerIn: parent; width: 15; height: 15; kind: "bluetooth"; color: root.btOn && root.btConnected > 0 ? pal.fg : pal.fg2 }
                             MouseArea { anchors.fill: parent; onClicked: { if (ui.pop === "bt") { ui.pop = ""; } else { root.scanBt(); ui.openPop("bt", btBtn.mapToItem(ui, 0, 0).x); } } }
+                            DragHandler {
+                                target: null
+                                xAxis.enabled: true
+                                yAxis.enabled: false
+                                acceptedButtons: Qt.LeftButton
+                                onActiveChanged: {
+                                    if (active) rightRow.beginDrag("bluetooth");
+                                    else rightRow.endDrag("bluetooth");
+                                }
+                                onCentroidChanged: if (active) rightRow.dragTo("bluetooth", centroid.scenePosition.x)
+                            }
                         }
                         // volume (opens a popover with just the volume slider)
                         Item {
                             id: volBtn
+                            x: rightRow.slotX("volume")
+                            property real dragOffset: 0
+                            z: rightRow.dragId === "volume" ? 50 : 0
+                            scale: rightRow.dragId === "volume" ? 1.08 : 1
+                            transform: Translate { x: volBtn.dragOffset }
+                            Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                             visible: root.barWidgetEnabled("volume")
                             width: root.barWidgetEnabled("volume") ? 28 : 0; height: 28
                             Rectangle {
@@ -4774,10 +4896,27 @@ Scope {
                                 onClicked: ui.openPop("vol", volBtn.mapToItem(ui, 0, 0).x + volBtn.width / 2)
                                 onWheel: wheel => root.setVolume(root.volume + (wheel.angleDelta.y > 0 ? 0.03 : -0.03))
                             }
+                            DragHandler {
+                                target: null
+                                xAxis.enabled: true
+                                yAxis.enabled: false
+                                acceptedButtons: Qt.LeftButton
+                                onActiveChanged: {
+                                    if (active) rightRow.beginDrag("volume");
+                                    else rightRow.endDrag("volume");
+                                }
+                                onCentroidChanged: if (active) rightRow.dragTo("volume", centroid.scenePosition.x)
+                            }
                         }
                         // keyboard layout: click = next layout, right-click = pick from a list, scroll = cycle
                         Item {
                             id: kbBtn
+                            x: rightRow.slotX("keyboard")
+                            property real dragOffset: 0
+                            z: rightRow.dragId === "keyboard" ? 50 : 0
+                            scale: rightRow.dragId === "keyboard" ? 1.08 : 1
+                            transform: Translate { x: kbBtn.dragOffset }
+                            Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                             visible: root.barWidgetEnabled("keyboard") && root.kbLayouts.length !== 1
                             width: root.barWidgetEnabled("keyboard") && root.kbLayouts.length !== 1 ? 34 : 0; height: 28
                             Rectangle {
@@ -4802,10 +4941,27 @@ Scope {
                                 }
                                 onWheel: wheel => root.cycleKeyboardLayout(wheel.angleDelta.y > 0 ? -1 : 1)
                             }
+                            DragHandler {
+                                target: null
+                                xAxis.enabled: true
+                                yAxis.enabled: false
+                                acceptedButtons: Qt.LeftButton
+                                onActiveChanged: {
+                                    if (active) rightRow.beginDrag("keyboard");
+                                    else rightRow.endDrag("keyboard");
+                                }
+                                onCentroidChanged: if (active) rightRow.dragTo("keyboard", centroid.scenePosition.x)
+                            }
                         }
                         // battery
                         Item {
                             id: batBtn
+                            x: rightRow.slotX("battery")
+                            property real dragOffset: 0
+                            z: rightRow.dragId === "battery" ? 50 : 0
+                            scale: rightRow.dragId === "battery" ? 1.08 : 1
+                            transform: Translate { x: batBtn.dragOffset }
+                            Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                             visible: root.hasBattery
                             width: root.hasBattery ? batRow.width + 14 : 0; height: 28
                             Row {
@@ -4847,10 +5003,103 @@ Scope {
                                 }
                             }
                             MouseArea { anchors.fill: parent; onClicked: { root.cpufreqProbe(); ui.openPop("bat", batBtn.mapToItem(ui, 0, 0).x + batBtn.width / 2); } }
+                            DragHandler {
+                                target: null
+                                xAxis.enabled: true
+                                yAxis.enabled: false
+                                acceptedButtons: Qt.LeftButton
+                                onActiveChanged: {
+                                    if (active) rightRow.beginDrag("battery");
+                                    else rightRow.endDrag("battery");
+                                }
+                                onCentroidChanged: if (active) rightRow.dragTo("battery", centroid.scenePosition.x)
+                            }
+                        }
+                        // Caffeine: opt-in coffee cup in the status cluster. Click toggles the same state
+                        // as the Control Center's Keep Awake tile (systemd-inhibit), so the two stay in sync.
+                        Item {
+                            id: caffBtn
+                            x: rightRow.slotX("caffeine")
+                            property real dragOffset: 0
+                            z: rightRow.dragId === "caffeine" ? 50 : 0
+                            scale: rightRow.dragId === "caffeine" ? 1.08 : 1
+                            transform: Translate { x: caffBtn.dragOffset }
+                            Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                            visible: root.barWidgetEnabled("caffeine")
+                            width: root.barWidgetEnabled("caffeine") ? 28 : 0
+                            height: 28
+
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: parent.width - 2; height: parent.height - 6; radius: 6
+                                color: caffMouse.containsMouse ? pal.hover : "transparent"
+                            }
+                            // soft accent halo behind the cup: it only appears (and slowly breathes) while caffeine is on
+                            Item {
+                                anchors.centerIn: parent
+                                width: 28; height: 28
+                                opacity: root.keepAwake ? 1 : 0
+                                visible: opacity > 0
+                                Behavior on opacity { NumberAnimation { duration: 240 } }
+                                SequentialAnimation on scale {
+                                    running: root.keepAwake
+                                    loops: Animation.Infinite
+                                    NumberAnimation { from: 1.0; to: 1.18; duration: 1500; easing.type: Easing.InOutSine }
+                                    NumberAnimation { from: 1.18; to: 1.0; duration: 1500; easing.type: Easing.InOutSine }
+                                }
+                                Canvas {
+                                    anchors.fill: parent
+                                    property color glowColor: root.accent
+                                    antialiasing: true
+                                    onGlowColorChanged: requestPaint()
+                                    onPaint: {
+                                        var ctx = getContext("2d");
+                                        ctx.reset();
+                                        var cx = width / 2, cy = height / 2, r = Math.min(width, height) / 2;
+                                        var g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+                                        g.addColorStop(0.0, Qt.rgba(glowColor.r, glowColor.g, glowColor.b, 0.55));
+                                        g.addColorStop(0.45, Qt.rgba(glowColor.r, glowColor.g, glowColor.b, 0.22));
+                                        g.addColorStop(1.0, Qt.rgba(glowColor.r, glowColor.g, glowColor.b, 0));
+                                        ctx.fillStyle = g;
+                                        ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+                                    }
+                                }
+                            }
+                            Glyph {
+                                anchors.centerIn: parent
+                                width: 16; height: 16
+                                kind: "coffee"
+                                color: root.keepAwake ? root.accent : pal.fg2
+                                Behavior on color { ColorAnimation { duration: 220 } }
+                            }
+                            MouseArea {
+                                id: caffMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.keepAwake = !root.keepAwake
+                            }
+                            DragHandler {
+                                target: null
+                                xAxis.enabled: true
+                                yAxis.enabled: false
+                                acceptedButtons: Qt.LeftButton
+                                onActiveChanged: {
+                                    if (active) rightRow.beginDrag("caffeine");
+                                    else rightRow.endDrag("caffeine");
+                                }
+                                onCentroidChanged: if (active) rightRow.dragTo("caffeine", centroid.scenePosition.x)
+                            }
                         }
                         // reminders (click, or ALT + R from anywhere)
                         Item {
                             id: remBtn
+                            x: rightRow.slotX("reminders")
+                            property real dragOffset: 0
+                            z: rightRow.dragId === "reminders" ? 50 : 0
+                            scale: rightRow.dragId === "reminders" ? 1.08 : 1
+                            transform: Translate { x: remBtn.dragOffset }
+                            Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                             visible: root.barWidgetEnabled("reminders")
                             width: root.barWidgetEnabled("reminders") ? 28 : 0; height: 28
                             Rectangle {
@@ -4866,10 +5115,27 @@ Scope {
                                 color: "#FF9F0A"
                             }
                             MouseArea { anchors.fill: parent; onClicked: ui.openPop("rem", 0) }
+                            DragHandler {
+                                target: null
+                                xAxis.enabled: true
+                                yAxis.enabled: false
+                                acceptedButtons: Qt.LeftButton
+                                onActiveChanged: {
+                                    if (active) rightRow.beginDrag("reminders");
+                                    else rightRow.endDrag("reminders");
+                                }
+                                onCentroidChanged: if (active) rightRow.dragTo("reminders", centroid.scenePosition.x)
+                            }
                         }
                         // notification system (bell)
                         Item {
                             id: bellBtn
+                            x: rightRow.slotX("notifications")
+                            property real dragOffset: 0
+                            z: rightRow.dragId === "notifications" ? 50 : 0
+                            scale: rightRow.dragId === "notifications" ? 1.08 : 1
+                            transform: Translate { x: bellBtn.dragOffset }
+                            Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                             visible: root.barWidgetEnabled("notifications")
                             width: root.barWidgetEnabled("notifications") ? 28 : 0; height: 28
                             Rectangle {
@@ -4885,10 +5151,27 @@ Scope {
                                 color: "#FF453A"
                             }
                             MouseArea { anchors.fill: parent; onClicked: ui.openPop("notif", 0) }
+                            DragHandler {
+                                target: null
+                                xAxis.enabled: true
+                                yAxis.enabled: false
+                                acceptedButtons: Qt.LeftButton
+                                onActiveChanged: {
+                                    if (active) rightRow.beginDrag("notifications");
+                                    else rightRow.endDrag("notifications");
+                                }
+                                onCentroidChanged: if (active) rightRow.dragTo("notifications", centroid.scenePosition.x)
+                            }
                         }
                         // wifi
                         Item {
                             id: wifiBtn
+                            x: rightRow.slotX("wifi")
+                            property real dragOffset: 0
+                            z: rightRow.dragId === "wifi" ? 50 : 0
+                            scale: rightRow.dragId === "wifi" ? 1.08 : 1
+                            transform: Translate { x: wifiBtn.dragOffset }
+                            Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                             visible: root.barWidgetEnabled("wifi")
                             width: root.barWidgetEnabled("wifi") ? 28 : 0; height: 28
                             Rectangle {
@@ -4899,17 +5182,52 @@ Scope {
                             Glyph { visible: !root.ethUp; anchors.centerIn: parent; width: 16; height: 16; kind: "wifi"; level: root.wifiOn ? (root.wifiLevel || 1) : 3; flag: !root.wifiOn; color: root.wifiOn ? pal.fg : pal.fg2 }
                             Glyph { visible: root.ethUp; anchors.centerIn: parent; width: 16; height: 16; kind: "ethernet"; color: pal.fg }
                             MouseArea { anchors.fill: parent; onClicked: ui.openPop("wifi", wifiBtn.mapToItem(ui, 0, 0).x) }
+                            DragHandler {
+                                target: null
+                                xAxis.enabled: true
+                                yAxis.enabled: false
+                                acceptedButtons: Qt.LeftButton
+                                onActiveChanged: {
+                                    if (active) rightRow.beginDrag("wifi");
+                                    else rightRow.endDrag("wifi");
+                                }
+                                onCentroidChanged: if (active) rightRow.dragTo("wifi", centroid.scenePosition.x)
+                            }
                         }
                         // search
                         Item {
+                            id: searchBtn
+                            x: rightRow.slotX("search")
+                            property real dragOffset: 0
+                            z: rightRow.dragId === "search" ? 50 : 0
+                            scale: rightRow.dragId === "search" ? 1.08 : 1
+                            transform: Translate { x: searchBtn.dragOffset }
+                            Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                             visible: root.showSearch
                             width: root.showSearch ? 28 : 0; height: 28
                             Glyph { anchors.centerIn: parent; width: 15; height: 15; kind: "search"; color: pal.fg }
                             MouseArea { anchors.fill: parent; onClicked: { if (root.launcher !== "") { ui.pop = ""; root.search(); } else ui.openPop("spot", 0); } }
+                            DragHandler {
+                                target: null
+                                xAxis.enabled: true
+                                yAxis.enabled: false
+                                acceptedButtons: Qt.LeftButton
+                                onActiveChanged: {
+                                    if (active) rightRow.beginDrag("search");
+                                    else rightRow.endDrag("search");
+                                }
+                                onCentroidChanged: if (active) rightRow.dragTo("search", centroid.scenePosition.x)
+                            }
                         }
                         // control center
                         Item {
                             id: ccBtn
+                            x: rightRow.slotX("controlCenter")
+                            property real dragOffset: 0
+                            z: rightRow.dragId === "controlCenter" ? 50 : 0
+                            scale: rightRow.dragId === "controlCenter" ? 1.08 : 1
+                            transform: Translate { x: ccBtn.dragOffset }
+                            Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                             visible: root.barWidgetEnabled("controlCenter")
                             // the widget grows to the right while a privacy dot is showing, so the dot sits beside the icon
                             readonly property bool dotsOn: root.privacyAny && root.barWidgetEnabled("privacy")
@@ -4940,10 +5258,27 @@ Scope {
                                 }
                             }
                             MouseArea { anchors.fill: parent; onClicked: ui.openPop("cc", 0) }
+                            DragHandler {
+                                target: null
+                                xAxis.enabled: true
+                                yAxis.enabled: false
+                                acceptedButtons: Qt.LeftButton
+                                onActiveChanged: {
+                                    if (active) rightRow.beginDrag("controlCenter");
+                                    else rightRow.endDrag("controlCenter");
+                                }
+                                onCentroidChanged: if (active) rightRow.dragTo("controlCenter", centroid.scenePosition.x)
+                            }
                         }
                         // clock
                         Item {
                             id: clockBtn
+                            x: rightRow.slotX("clock")
+                            property real dragOffset: 0
+                            z: rightRow.dragId === "clock" ? 50 : 0
+                            scale: rightRow.dragId === "clock" ? 1.08 : 1
+                            transform: Translate { x: clockBtn.dragOffset }
+                            Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                             visible: root.barWidgetEnabled("clock")
                             width: root.barWidgetEnabled("clock") ? clockText.implicitWidth + 16 : 0
                             height: 28
@@ -4961,6 +5296,17 @@ Scope {
                                 font.pixelSize: 13
                             }
                             MouseArea { anchors.fill: parent; onClicked: ui.openPop("cal", 0) }
+                            DragHandler {
+                                target: null
+                                xAxis.enabled: true
+                                yAxis.enabled: false
+                                acceptedButtons: Qt.LeftButton
+                                onActiveChanged: {
+                                    if (active) rightRow.beginDrag("clock");
+                                    else rightRow.endDrag("clock");
+                                }
+                                onCentroidChanged: if (active) rightRow.dragTo("clock", centroid.scenePosition.x)
+                            }
                         }
                     }
                 }
