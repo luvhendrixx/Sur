@@ -19,7 +19,7 @@ cursor-style-blink = false
 shell-integration-features = no-cursor
 
 # Behaviour
-copy-on-select = clipboard
+copy-on-select = false
 mouse-hide-while-typing = true
 keybind = ctrl+l=clear_screen
 
