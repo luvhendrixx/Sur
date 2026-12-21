@@ -124,6 +124,7 @@ Scope {
     property bool showSeconds: false
     property bool showWorkspaceNumber: false   // append the active workspace to the end of Help (e.g. "Help 5")
     property bool showBatteryPercent: true
+    property string batteryPercentStyle: "beside"   // "beside" = text next to the battery, "inside" = text inside the battery icon
     property bool showTray: true
     property bool showEasyEffects: true         // show the Easy Effects tray glyph in the menu bar
     property bool showSearch: true
@@ -167,13 +168,13 @@ Scope {
 
     readonly property var settingKeys: ["barEnabled", "darkMode", "accent", "fontFamily", "barHeight", "glassOpacity",
         "barStyle", "glassRim", "glassGrain", "glassLiquid", "glassBlur", "barBgOpacity", "glassRealtime", "glassDebug", "wallpaperPath", "use24h", "showDate",
-        "showSeconds", "showWorkspaceNumber", "showBatteryPercent", "showTray", "showEasyEffects", "showSearch", "webSearchEngine", "barLogoMode", "barCustomLogoPath", "barWidgets", "rightOrder", "weekStartsMonday", "terminal", "launcher",
-        "filesCmd", "clipboardCmd", "appUsage", "spHiddenApps", "clipHistory", "clipAutoPaste", "emojiRecent", "powerMode", "screenshotDir", "screenshotSave", "screenshotClipboard", "screenshotNotify", "nightTemp", "ccControls", "ccMigRec", "ccMigRem", "remMigBar", "remShowBadge", "wallpaperDir", "wallpaperFavs", "wallpaperCmd"]
+        "showSeconds", "showWorkspaceNumber", "showBatteryPercent", "batteryPercentStyle", "showTray", "showEasyEffects", "showSearch", "webSearchEngine", "barLogoMode", "barCustomLogoPath", "barWidgets", "rightOrder", "weekStartsMonday", "terminal", "launcher",
+        "filesCmd", "clipboardCmd", "appUsage", "spHiddenApps", "clipHistory", "clipAutoPaste", "emojiRecent", "powerMode", "screenshotDir", "screenshotSave", "screenshotClipboard", "screenshotNotify", "nightTemp", "ccControls", "ccMigRec", "ccMigRem", "remMigBar", "remShowBadge", "privacyBlocked", "wallpaperDir", "wallpaperFavs", "wallpaperCmd"]
     // Optional bar widgets; tray and Spotlight use their existing showTray/showSearch settings.
     property var barWidgets: ["appleMenu", "appMenus", "volume", "keyboard", "reminders", "notifications", "bluetooth", "privacy", "controlCenter", "clock"]
     // Order of the built-in right-side menu bar icons (drag any of them to rearrange; saved in settings.json).
     // The system tray stays to the left of these.
-    property var rightOrder: ["bluetooth", "volume", "keyboard", "battery", "caffeine", "reminders", "notifications", "wifi", "search", "controlCenter", "clock"]
+    property var rightOrder: ["bluetooth", "volume", "keyboard", "battery", "caffeine", "reminders", "notifications", "wifi", "search", "controlCenter", "privacy", "clock"]
     function barWidgetEnabled(id) { return barWidgets.indexOf(id) >= 0; }
     function resolvedBarLogoUrl() {
         var p = String(barCustomLogoPath || "").trim();
@@ -480,6 +481,7 @@ Scope {
                 rrect(2, 4.6, 14, 9.6, 2.2); ctx.stroke();
                 circ(9, 9.4, 2.7); ctx.stroke();
                 line(6.8, 3, 11.2, 3);
+                if (flag) line(2.5, 2.5, 15.5, 15.5);
             } else if (k === "play") {
                 rpoly([5, 3.2, 15, 9, 5, 14.8], 0.8);
             } else if (k === "pause") {
@@ -1906,48 +1908,330 @@ Scope {
     }
 
     // ═════════════ PRIVACY INDICATORS ═════════════
-    // Computed from the live PipeWire graph: a link only counts while it is Active, so the dots appear the moment an app starts
-    // using the microphone / a camera / a screen-share and vanish as soon as it stops. No polling, no pw-dump.
+    // Computed from the live PipeWire graph plus direct /dev/video* opens: a link only counts while it is
+    // Active, so the dots appear the moment an app starts using the microphone / a camera / a screen-share
+    // and vanish as soon as it stops. No polling of the PipeWire graph itself; direct camera opens are
+    // watched in /proc because apps that bypass PipeWire (cheese/ffplay/OBS/v4l2 apps) never create a link.
     PwObjectTracker { objects: Pipewire.linkGroups.values }
-    function computePrivacy() {
-        var mic = [], cam = [], share = [], L = Pipewire.linkGroups.values;
+    property var directCamList: []           // [{pid, app}] for apps holding /dev/video* directly (bypassing PipeWire)
+
+    function nodeMediaClass(n) { return String(((n && n.properties) || {})["media.class"] || ""); }
+    function isVideoNode(n) {
+        if (!n) return false;
+        return ((n.type || 0) & PwNodeType.Video) !== 0 || nodeMediaClass(n).indexOf("Video") >= 0;
+    }
+    function isCameraSource(n) {
+        if (!n) return false;
+        var sp = (n && n.properties) || {};
+        var nm = String(sp["node.name"] || (n && n.name) || "");
+        return sp["device.api"] !== undefined || String(sp["media.role"] || "") === "Camera"
+            || nm.indexOf("v4l2") === 0 || nm.indexOf("libcamera") === 0
+            || String(sp["object.path"] || "").indexOf("v4l2:") === 0;
+    }
+    function privacyAppLabel(n) {
+        var p = (n && n.properties) || {};
+        return String(p["application.name"] || p["application.process.binary"] || p["node.description"]
+            || (n && n.description) || p["node.name"] || (n && n.name) || "An app")
+            .replace(/\s+(input|output)$/i, "");
+    }
+    function computePrivacyRaw() {
+        var mic = [], cam = [], share = [], streams = [], L = Pipewire.linkGroups.values || [];
         function add(list, name) { if (list.indexOf(name) < 0) list.push(name); }
         for (var i = 0; i < L.length; i++) {
             var g = L[i];
             if (!g || g.state !== PwLinkState.Active) continue;
             var s = g.source, t = g.target;
-            if (!s || !t || s.type === undefined) continue;
+            if (!s || !t) continue;
             var tp = t.properties || {}, sp = s.properties || {};
-            var who = String(tp["application.name"] || tp["node.description"] || t.description || tp["node.name"] || t.name || "An app")
-                .replace(/\s+(input|output)$/i, "");
+            var who = privacyAppLabel(t);
+            var pidVal = parseInt(tp["application.process.id"], 10);
+            var stream = { app: who, kind: "", nodeId: t.id, pid: isNaN(pidVal) ? 0 : pidVal, direct: false };
             if ((t.type & PwNodeType.AudioInStream) === PwNodeType.AudioInStream) {
                 // an app is recording from a real source (a monitor of a sink is "listening to the computer", not a microphone)
                 if ((s.type & PwNodeType.Sink) !== 0) continue;
                 if (String(tp["media.name"]).toLowerCase() === "peak detect" || String(tp["application.id"]).indexOf("pavucontrol") >= 0) continue;
                 add(mic, who);
-            } else if ((t.type & PwNodeType.Video) !== 0 && (s.type & PwNodeType.Video) !== 0) {
-                var isCam = sp["device.api"] !== undefined || String(sp["media.role"]) === "Camera"
-                            || String(sp["node.name"]).indexOf("v4l2") === 0 || String(sp["node.name"]).indexOf("libcamera") === 0;
+                stream.kind = "mic";
+                streams.push(stream);
+            } else if (isVideoNode(s) && isVideoNode(t)) {
+                // Quickshell reports PwNode type 0 for application video streams ("Stream/Input/Video"), so use
+                // media.class there too. A v4l2/libcamera/role=Camera source is the camera; anything else playing
+                // video into an app stream is screen sharing / recording.
+                var isCam = isCameraSource(s);
                 add(isCam ? cam : share, who);
+                stream.kind = isCam ? "cam" : "share";
+                streams.push(stream);
             }
         }
-        return { mic: mic, cam: cam, share: share };
+        var dc = root.directCamList || [];
+        for (var k = 0; k < dc.length; k++) {
+            var d = dc[k];
+            var dpid = parseInt(d.pid, 10);
+            if (!(dpid > 0)) continue;
+            var dapp = String(d.app || "An app");
+            add(cam, dapp);
+            streams.push({ app: dapp, kind: "cam", nodeId: 0, pid: dpid, direct: true });
+        }
+        return { mic: mic, cam: cam, share: share, streams: streams };
     }
-    readonly property var privacy: computePrivacy()
+    readonly property var privacyRaw: computePrivacyRaw()
+    readonly property var privacyRawStreams: privacyRaw.streams || []
+    onPrivacyRawChanged: {
+        root.refreshPrivacy();
+        if (root.privacyBlocked && root.privacyBlocked.length > 0) root.enforcePrivacyBlocks();
+    }
+    onPrivacyBlockedChanged: root.refreshPrivacy()
+    // What the UI shows: active streams minus anything the user revoked. Blocked apps that keep retrying
+    // (browsers/Electron recreate their stream right after a node is destroyed) stay invisible here while
+    // enforcePrivacyBlocks tears them down, so rows and the status dot never flicker. The value is only
+    // replaced when its visible contents actually change, not on every blocked stream retry.
+    property var privacy: ({ mic: [], cam: [], share: [], streams: [] })
+    property string _privacySig: ""
+    function refreshPrivacy() {
+        var ss = root.privacyRawStreams || (root.privacyRaw && root.privacyRaw.streams) || [], bs = root.privacyBlocked || [];
+        var mic = [], cam = [], share = [], streams = [];
+        function add(list, name) { if (name && list.indexOf(name) < 0) list.push(name); }
+        for (var i = 0; i < ss.length; i++) {
+            var st = ss[i];
+            if (!st) continue;
+            var k = privacyKey(st.kind, st.app), blocked = false;
+            for (var j = 0; j < bs.length; j++) if (bs[j] && bs[j].key === k) { blocked = true; break; }
+            if (blocked) continue;
+            if (st.kind === "mic") add(mic, st.app);
+            else if (st.kind === "cam") add(cam, st.app);
+            else if (st.kind === "share") add(share, st.app);
+            streams.push(st);
+        }
+        var sig = JSON.stringify([mic, cam, share, streams.map(function (s) {
+            return [s.kind, s.app, s.nodeId, s.pid, !!s.direct];
+        })]);
+        if (sig === root._privacySig) return;
+        root._privacySig = sig;
+        root.privacy = { mic: mic, cam: cam, share: share, streams: streams };
+    }
     readonly property bool privacyAny: privacy.mic.length > 0 || privacy.cam.length > 0 || privacy.share.length > 0 || recording
+    readonly property bool privacyCamMic: privacy.mic.length > 0 || privacy.cam.length > 0
+    readonly property var privacyStreams: privacy.streams || []
+
+    // Direct /dev/video* watcher: prints one JSON line whenever the set of processes holding a video device changes.
+    Process {
+        id: v4l2Watch
+        running: root.barEnabled && root.barWidgetEnabled("privacy")
+        command: ["python3", "-u", "-c", [
+            "import os, glob, json, time",
+            "skip = {'pipewire', 'wireplumber', 'pipewire-media-session', 'pipewire-pulse'}",
+            "last = None",
+            "while True:",
+            "    found = []",
+            "    seen = set()",
+            "    for p in glob.glob('/proc/[0-9]*/fd/*'):",
+            "        try:",
+            "            t = os.readlink(p)",
+            "        except OSError:",
+            "            continue",
+            "        if not t.startswith('/dev/video'):",
+            "            continue",
+            "        pid = p.split('/')[2]",
+            "        if pid in seen:",
+            "            continue",
+            "        try:",
+            "            comm = open('/proc/%s/comm' % pid).read().strip()",
+            "        except Exception:",
+            "            continue",
+            "        exe = ''",
+            "        try:",
+            "            exe = os.path.basename(os.readlink('/proc/%s/exe' % pid))",
+            "        except Exception:",
+            "            pass",
+            "        low = [comm.lower(), exe.lower()]",
+            "        if any(x in skip or x.startswith('xdg-desktop-portal') for x in low if x):",
+            "            continue",
+            "        seen.add(pid)",
+            "        name = comm or exe or 'An app'",
+            "        found.append({'pid': int(pid), 'app': name})",
+            "    found.sort(key=lambda x: x['pid'])",
+            "    if found != last:",
+            "        last = found",
+            "        print(json.dumps(found), flush=True)",
+            "    time.sleep(0.7)",
+        ].join("\n")]
+        stdout: SplitParser {
+            onRead: data => {
+                try {
+                    var a = JSON.parse(data);
+                    if (a instanceof Array) root.directCamList = a;
+                } catch (err) { }
+            }
+        }
+        onRunningChanged: if (!running) root.directCamList = []
+    }
+
+    // blocked/revoked app+capability keys, persisted in settings.json (e.g. {key, app, kind})
+    property var privacyBlocked: []
+    property var privacyKillAt: ({})
+    property var privacyKillCount: ({})
+    readonly property bool privacyIndicatorVisible: privacyCamMic || privacyBlocked.length > 0
+    function privacyKey(kind, app) { return String(kind) + "|" + String(app || "").trim().toLowerCase(); }
+    function privacyBlockedEntry(kind, app) {
+        var k = privacyKey(kind, app), bs = privacyBlocked;
+        for (var i = 0; i < bs.length; i++) if (bs[i] && bs[i].key === k) return bs[i];
+        return null;
+    }
+    function privacyBlockedApps(kind) {
+        var out = [], bs = privacyBlocked || [];
+        for (var i = 0; i < bs.length; i++) {
+            var e = bs[i];
+            if (!e || e.kind !== kind) continue;
+            var app = String(e.app || "An app");
+            if (out.indexOf(app) < 0) out.push(app);
+        }
+        return out;
+    }
+    function privacyKindLabel(kind) { return kind === "mic" ? "Microphone" : (kind === "cam" ? "Camera" : "Screen Sharing"); }
+    function privacyDestroyNodes(ids) {
+        for (var i = 0; i < ids.length; i++) {
+            var id = parseInt(ids[i], 10);
+            if (!(id > 0)) continue;
+            var now = Date.now();
+            if (root.privacyKillAt[id] && now - root.privacyKillAt[id] < 700) continue;
+            if ((root.privacyKillCount[id] || 0) >= 4) continue;      // never loop forever on an unkillable node
+            root.privacyKillAt[id] = now;
+            root.privacyKillCount[id] = (root.privacyKillCount[id] || 0) + 1;
+            Quickshell.execDetached(["sh", "-c", "(pw-cli destroy " + id + " 2>/dev/null || /usr/sbin/pw-cli destroy " + id + " 2>/dev/null) || true"]);
+        }
+    }
+    // Direct /dev/video* has no PipeWire link to sever: ask the process to exit (SIGTERM), then SIGKILL if it
+    // ignores that while still holding the camera. Throttled so a blocked app cannot spin the shell.
+    function privacyStopPids(pids) {
+        for (var i = 0; i < pids.length; i++) {
+            var pid = parseInt(pids[i], 10);
+            if (!(pid > 0)) continue;
+            var key = "p:" + pid;
+            var now = Date.now();
+            if (root.privacyKillAt[key] && now - root.privacyKillAt[key] < 2800) continue;
+            var n = root.privacyKillCount[key] || 0;
+            if (n >= 3) continue;
+            root.privacyKillAt[key] = now;
+            root.privacyKillCount[key] = n + 1;
+            Quickshell.execDetached(["kill", n === 0 ? "-TERM" : "-KILL", String(pid)]);
+        }
+    }
+    function enforcePrivacyBlocks() {
+        var bs = root.privacyBlocked || [], ss = root.privacyRawStreams || [], ids = [], pids = [];
+        if (!bs || bs.length === 0) return;
+        for (var i = 0; i < ss.length; i++) {
+            var st = ss[i], k = privacyKey(st.kind, st.app), blocked = false;
+            for (var j = 0; j < bs.length; j++) {
+                if (bs[j] && bs[j].key === k) { blocked = true; break; }
+            }
+            if (!blocked) continue;
+            if (st.direct && st.pid > 0) pids.push(st.pid);
+            else if (st.nodeId) ids.push(st.nodeId);
+        }
+        if (ids.length > 0) privacyDestroyNodes(ids);
+        if (pids.length > 0) privacyStopPids(pids);
+    }
+    function privacyRevoke(kind, app, nodeIds) {
+        if (!privacyBlockedEntry(kind, app))
+            privacyBlocked = privacyBlocked.concat([{ key: privacyKey(kind, app), app: String(app), kind: String(kind) }]);
+        var ids = [], pids = [], ss = root.privacyRawStreams || [];
+        function pushUnique(list, v) { if (v && list.indexOf(v) < 0) list.push(v); }
+        for (var j = 0; j < (nodeIds || []).length; j++) pushUnique(ids, parseInt(nodeIds[j], 10));
+        for (var i = 0; i < ss.length; i++) {
+            if (ss[i].kind !== kind || ss[i].app !== app) continue;
+            if (ss[i].direct && ss[i].pid > 0) pushUnique(pids, ss[i].pid);
+            else if (ss[i].nodeId) pushUnique(ids, ss[i].nodeId);
+        }
+        if (ids.length > 0) privacyDestroyNodes(ids);
+        if (pids.length > 0) privacyStopPids(pids);
+    }
+    function privacyRevokeAll(kind) {
+        var ss = root.privacyRawStreams || [], ids = [], pids = [];
+        var next = privacyBlocked.slice(), seen = {};
+        function pushUnique(list, v) { if (v && list.indexOf(v) < 0) list.push(v); }
+        for (var b = 0; b < next.length; b++) if (next[b] && next[b].key) seen[next[b].key] = true;
+        for (var i = 0; i < ss.length; i++) {
+            var st = ss[i];
+            if (!st || st.kind !== kind) continue;
+            var k = privacyKey(kind, st.app);
+            if (!seen[k]) {
+                seen[k] = true;
+                next.push({ key: k, app: String(st.app), kind: String(kind) });
+            }
+            if (st.direct && st.pid > 0) pushUnique(pids, st.pid);
+            else if (st.nodeId) pushUnique(ids, st.nodeId);
+        }
+        if (next.length !== privacyBlocked.length) privacyBlocked = next;
+        if (ids.length > 0) privacyDestroyNodes(ids);
+        if (pids.length > 0) privacyStopPids(pids);
+    }
+    function privacyAllow(key) {
+        var bs = privacyBlocked || [], next = bs.filter(function (e) { return e && e.key !== key; });
+        if (next.length === bs.length) return;
+        privacyBlocked = next;
+        privacyKillCount = ({});
+        privacyKillAt = ({});
+    }
+    function privacyAllowKind(kind) {
+        var bs = privacyBlocked || [], next = bs.filter(function (e) { return e && e.kind !== kind; });
+        if (next.length === bs.length) return;
+        privacyBlocked = next;
+        privacyKillCount = ({});
+        privacyKillAt = ({});
+    }
+    Timer {
+        id: privacyEnforceTimer
+        interval: 650
+        repeat: true
+        // stay armed for as long as anything is blocked: restarting the timer on every retry would let a
+        // fast-reconnecting app keep resetting it before it could tear the new stream down
+        running: root.privacyBlocked.length > 0
+        onTriggered: root.enforcePrivacyBlocks()
+    }
+    // one row per app + capability while it is actively using the mic / camera
+    readonly property var privacyEntries: {
+        var out = [], byKey = {}, ss = privacyStreams;
+        for (var i = 0; i < ss.length; i++) {
+            var st = ss[i];
+            if (st.kind !== "mic" && st.kind !== "cam") continue;
+            var key = privacyKey(st.kind, st.app);
+            var e = byKey[key];
+            if (!e) {
+                e = {
+                    key: key, kind: st.kind, app: st.app, pid: st.pid,
+                    glyph: st.kind === "mic" ? "mic" : "camera",
+                    color: st.kind === "mic" ? "#FF9F0A" : "#30D158",
+                    label: privacyKindLabel(st.kind),
+                    direct: !!st.direct,
+                    nodeIds: []
+                };
+                byKey[key] = e;
+                out.push(e);
+            }
+            if (st.nodeId) e.nodeIds.push(st.nodeId);
+            if (st.pid) e.pid = st.pid;
+            if (st.direct) e.direct = true;
+        }
+        return out;
+    }
     readonly property var privacyDots: {
         var a = [];
-        if (privacy.mic.length > 0) a.push("#FF9F0A");
-        if (privacy.cam.length > 0) a.push("#30D158");
         if (privacy.share.length > 0 || recording) a.push("#BF5AF2");
         return a;
     }
     readonly property var privacyRows: {
         var a = [];
-        if (privacy.mic.length > 0) a.push({ k: "mic", glyph: "mic", c: "#FF9F0A", title: "Microphone", sub: privacy.mic.join(", ") });
-        if (privacy.cam.length > 0) a.push({ k: "cam", glyph: "camera", c: "#30D158", title: "Camera", sub: privacy.cam.join(", ") });
-        if (privacy.share.length > 0) a.push({ k: "share", glyph: "monitor", c: "#BF5AF2", title: "Screen Sharing", sub: privacy.share.join(", ") });
-        if (recording) a.push({ k: "rec", glyph: "monitor", c: "#BF5AF2", title: "Screen Recording", sub: "Recording " + recTime() });
+        var bm = privacyBlockedApps("mic"), bc = privacyBlockedApps("cam");
+        if (privacy.mic.length > 0)
+            a.push({ k: "mic", glyph: "mic", flag: false, c: "#FF9F0A", title: "Microphone", sub: privacy.mic.join(", "), revoked: false });
+        else if (bm.length > 0)
+            a.push({ k: "mic", glyph: "mic", flag: true, c: "#FF9F0A", title: "Microphone", sub: "Revoked \u00b7 " + bm.join(", "), revoked: true });
+        if (privacy.cam.length > 0)
+            a.push({ k: "cam", glyph: "camera", flag: false, c: "#30D158", title: "Camera", sub: privacy.cam.join(", "), revoked: false });
+        else if (bc.length > 0)
+            a.push({ k: "cam", glyph: "camera", flag: true, c: "#30D158", title: "Camera", sub: "Revoked \u00b7 " + bc.join(", "), revoked: true });
+        if (privacy.share.length > 0) a.push({ k: "share", glyph: "monitor", flag: false, c: "#BF5AF2", title: "Screen Sharing", sub: privacy.share.join(", "), revoked: false });
+        if (recording) a.push({ k: "rec", glyph: "monitor", flag: false, c: "#BF5AF2", title: "Screen Recording", sub: "Recording " + recTime(), revoked: false });
         return a;
     }
     // ── screen recording ──
@@ -3117,17 +3401,18 @@ Scope {
     function resetSettings() {
         barEnabled = true;
         darkMode = true; accent = "#0a84ff"; fontFamily = "Inter"; glassOpacity = 0.42; glassBlur = 5; barBgOpacity = 0.10; glassRealtime = false;
-        barStyle = "liquid"; use24h = false; showDate = true; showSeconds = false; showWorkspaceNumber = false; showBatteryPercent = true;
+        barStyle = "liquid"; use24h = false; showDate = true; showSeconds = false; showWorkspaceNumber = false; showBatteryPercent = true; batteryPercentStyle = "beside";
         powerMode = "balanced";
         showTray = true; showEasyEffects = true; showSearch = true;
         barLogoMode = "apple"; barCustomLogoPath = "";
         terminal = "";                          // back to auto-detect
         barWidgets = ["appleMenu", "appMenus", "volume", "keyboard", "reminders", "notifications", "wifi", "bluetooth", "privacy", "controlCenter", "clock"];
-        rightOrder = ["bluetooth", "volume", "keyboard", "battery", "caffeine", "reminders", "notifications", "wifi", "search", "controlCenter", "clock"];
+        rightOrder = ["bluetooth", "volume", "keyboard", "battery", "caffeine", "reminders", "notifications", "wifi", "search", "controlCenter", "privacy", "clock"];
         ccControls = ccDefault.slice();
         remShowBadge = true;
+        privacyBlocked = [];
     }
-    readonly property var rightIconIds: ["bluetooth", "volume", "keyboard", "battery", "caffeine", "reminders", "notifications", "wifi", "search", "controlCenter", "clock"]
+    readonly property var rightIconIds: ["bluetooth", "volume", "keyboard", "battery", "caffeine", "reminders", "notifications", "wifi", "search", "controlCenter", "privacy", "clock"]
     // keep a saved order usable when an icon is added/removed between versions: drop unknown ids, append missing ones
     function normalizedRightOrder(list) {
         var src = (list instanceof Array) ? list : [], out = [], seen = {};
@@ -3135,7 +3420,13 @@ Scope {
             var id = String(src[i]);
             if (rightIconIds.indexOf(id) >= 0 && !seen[id]) { seen[id] = true; out.push(id); }
         }
-        for (var j = 0; j < rightIconIds.length; j++) if (!seen[rightIconIds[j]]) out.push(rightIconIds[j]);
+        for (var j = 0; j < rightIconIds.length; j++) {
+            var missing = rightIconIds[j];
+            if (seen[missing]) continue;
+            // the privacy indicator slots in beside the clock/calendar, not at the far end after it
+            if (missing === "privacy" && out.indexOf("clock") >= 0) out.splice(out.indexOf("clock"), 0, missing);
+            else out.push(missing);
+        }
         return out;
     }
     // "Reset order" in Settings → Menu Bar
@@ -3246,6 +3537,7 @@ Scope {
         refreshWifi();
         refreshKeyboardLayout();
         refreshConnections();
+        refreshPrivacy();
         Qt.callLater(root.notifSyncLock);
     }
 
@@ -3997,6 +4289,14 @@ Scope {
 
                 property string pop: ""          // "", apple, app, file, edit, view, window, help, cc, cal
                 property real menuX: 0
+                property var popAnchor: ({})
+                function setPopAnchor(name, x) {
+                    var a = {};
+                    for (var k in popAnchor) a[k] = popAnchor[k];
+                    a[name] = x;
+                    popAnchor = a;
+                }
+                function anchorFor(name) { return popAnchor[name] || 0; }
                 property var menuModel: []
                 property string armed: ""
                 property int calYear: 2026
@@ -4020,6 +4320,7 @@ Scope {
                     trayStack = [];
                     trayItem = item;
                     menuX = x;
+                    setPopAnchor("tray", x);
                     pop = "tray";
                 }
 
@@ -4151,7 +4452,7 @@ Scope {
                 }
                 // bounding box of all glass that is on screen right now (popovers, notification popups) + a refraction margin
                 readonly property rect glassRect: {
-                    var items = [menuPop, cc, cal, wifiPop, btPop, batPop, trayPop, notifPop, toastArea, remPop, remToastArea, volPop, kbPop, levelOsd, findBar], x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, any = false;
+                    var items = [menuPop, cc, cal, wifiPop, btPop, batPop, privPop, trayPop, notifPop, toastArea, remPop, remToastArea, volPop, kbPop, levelOsd, findBar], x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, any = false;
                     for (var i = 0; i < items.length; i++) {
                         var it = items[i];
                         if (!it.visible) continue;
@@ -4164,7 +4465,7 @@ Scope {
                 // The glass backdrops refresh their capture only while this is false, so they never capture the shell itself.
                 readonly property bool glassOnScreen: glassRect.width > 0 || spotWin.visible || swWin.visible || wpWin.visible
                 readonly property bool isMenu: ["apple", "app", "file", "edit", "view", "window", "help"].indexOf(pop) >= 0
-                readonly property bool anyVisible: menuPop.visible || cc.visible || cal.visible || wifiPop.visible || btPop.visible || batPop.visible || trayPop.visible || notifPop.visible || toastArea.visible || remPop.visible || remToastArea.visible || volPop.visible || kbPop.visible
+                readonly property bool anyVisible: menuPop.visible || cc.visible || cal.visible || wifiPop.visible || btPop.visible || batPop.visible || privPop.visible || trayPop.visible || notifPop.visible || toastArea.visible || remPop.visible || remToastArea.visible || volPop.visible || kbPop.visible
                 onAnyVisibleChanged: root.popCount += (anyVisible ? 1 : -1)
                 onPopChanged: {
                     armed = "";
@@ -4213,6 +4514,7 @@ Scope {
                     if (pop === name) { pop = ""; return; }
                     if (name === "spot") { spCalm = spReqCalm; spReqCalm = false; }
                     menuX = x;
+                    setPopAnchor(["apple", "app", "file", "edit", "view", "window", "help"].indexOf(name) >= 0 ? "menu" : name, x);
                     if (["apple", "app", "file", "edit", "view", "window", "help"].indexOf(name) >= 0) root.refreshActive();
                     if (["apple", "app", "file", "edit", "view", "window", "help"].indexOf(name) >= 0) menuModel = root.menuModelFor(name);
                     if (name === "cal") { var d = new Date(); calYear = d.getFullYear(); calMonth = d.getMonth(); }
@@ -4221,6 +4523,7 @@ Scope {
                 function hoverPop(name, x) {
                     if (!isMenu || name === pop) return;
                     menuX = x;
+                    setPopAnchor("menu", x);
                     menuModel = root.menuModelFor(name);
                     pop = name;
                 }
@@ -4710,6 +5013,7 @@ Scope {
                             if (id === "wifi") return wifiBtn;
                             if (id === "search") return searchBtn;
                             if (id === "controlCenter") return ccBtn;
+                            if (id === "privacy") return privBtn;
                             if (id === "clock") return clockBtn;
                             return null;
                         }
@@ -4962,6 +5266,8 @@ Scope {
                             scale: rightRow.dragId === "battery" ? 1.08 : 1
                             transform: Translate { x: batBtn.dragOffset }
                             Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                            readonly property bool pctInside: root.showBatteryPercent && root.batteryPercentStyle === "inside"
+                            readonly property bool pctBeside: root.showBatteryPercent && !pctInside
                             visible: root.hasBattery
                             width: root.hasBattery ? batRow.width + 14 : 0; height: 28
                             Row {
@@ -4969,7 +5275,7 @@ Scope {
                                 anchors.centerIn: parent
                                 spacing: 5
                                 Text {
-                                    visible: root.showBatteryPercent
+                                    visible: batBtn.pctBeside
                                     anchors.verticalCenter: parent.verticalCenter
                                     text: root.batPct + "%"
                                     color: pal.fg
@@ -4977,24 +5283,67 @@ Scope {
                                 }
                                 Item {
                                     anchors.verticalCenter: parent.verticalCenter
-                                    width: 25; height: 12
+                                    width: batBtn.pctInside ? 41 : 25
+                                    height: batBtn.pctInside ? 18 : 12
                                     Rectangle {
                                         id: bbody
-                                        width: 22; height: 12; radius: 3.5
+                                        width: batBtn.pctInside ? 36 : 22
+                                        height: batBtn.pctInside ? 18 : 12
+                                        radius: batBtn.pctInside ? 4.5 : 3.5
                                         color: "transparent"
                                         border.width: 1
                                         border.color: pal.fg2
+                                        readonly property color fillColor: root.charging ? "#30D158" : (root.batPct <= 15 ? "#FF453A" : pal.fg)
                                         Rectangle {
-                                            x: 1.5; y: 1.5
-                                            width: Math.max(2, (parent.width - 3) * Math.min(1, root.batPct / 100))
-                                            height: parent.height - 3
-                                            radius: 2
-                                            color: root.charging ? "#30D158" : (root.batPct <= 15 ? "#FF453A" : pal.fg)
+                                            id: bfill
+                                            x: batBtn.pctInside ? 2 : 1.5
+                                            y: batBtn.pctInside ? 2 : 1.5
+                                            width: Math.max(2, (bbody.width - (batBtn.pctInside ? 4 : 3)) * Math.min(1, root.batPct / 100))
+                                            height: bbody.height - (batBtn.pctInside ? 4 : 3)
+                                            radius: batBtn.pctInside ? 2.5 : 2
+                                            color: bbody.fillColor
+                                        }
+                                        // percentage inside the icon: two-tone text so it stays legible
+                                        // over the filled part (contrasting colour) and the empty part (pal.fg)
+                                        Text {
+                                            id: bpctBase
+                                            visible: batBtn.pctInside
+                                            anchors.centerIn: bbody
+                                            text: root.batPct + "%"
+                                            color: pal.fg
+                                            font.family: pal.fam
+                                            font.pixelSize: 11
+                                            font.weight: Font.DemiBold
+                                        }
+                                        Item {
+                                            visible: batBtn.pctInside
+                                            x: bfill.x; y: 0
+                                            width: bfill.width; height: bbody.height
+                                            clip: true
+                                            Text {
+                                                x: bpctBase.x - parent.x
+                                                y: bpctBase.y
+                                                text: bpctBase.text
+                                                color: {
+                                                    var c = bbody.fillColor;
+                                                    var lum = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+                                                    return lum > 0.5 ? "#111111" : "#FFFFFF";
+                                                }
+                                                font.family: pal.fam
+                                                font.pixelSize: bpctBase.font.pixelSize
+                                                font.weight: bpctBase.font.weight
+                                            }
                                         }
                                     }
-                                    Rectangle { x: 23; y: 4; width: 2; height: 4; radius: 1; color: pal.fg2 }
+                                    Rectangle {
+                                        x: batBtn.pctInside ? 37 : 23
+                                        y: batBtn.pctInside ? 5.5 : 4
+                                        width: batBtn.pctInside ? 3 : 2
+                                        height: batBtn.pctInside ? 7 : 4
+                                        radius: 1; color: pal.fg2
+                                    }
                                     Glyph {
-                                        visible: root.charging
+                                        visible: root.charging && !batBtn.pctInside
                                         anchors.centerIn: bbody
                                         width: 9; height: 9
                                         kind: "bolt"
@@ -5034,22 +5383,22 @@ Scope {
                                 width: parent.width - 2; height: parent.height - 6; radius: 6
                                 color: caffMouse.containsMouse ? pal.hover : "transparent"
                             }
-                            // soft accent halo behind the cup: it only appears (and slowly breathes) while caffeine is on
+                            // soft white halo behind the cup: it only appears (and slowly breathes) while caffeine is on
                             Item {
                                 anchors.centerIn: parent
-                                width: 28; height: 28
+                                width: 30; height: 30
                                 opacity: root.keepAwake ? 1 : 0
                                 visible: opacity > 0
                                 Behavior on opacity { NumberAnimation { duration: 240 } }
                                 SequentialAnimation on scale {
                                     running: root.keepAwake
                                     loops: Animation.Infinite
-                                    NumberAnimation { from: 1.0; to: 1.18; duration: 1500; easing.type: Easing.InOutSine }
-                                    NumberAnimation { from: 1.18; to: 1.0; duration: 1500; easing.type: Easing.InOutSine }
+                                    NumberAnimation { from: 1.0; to: 1.10; duration: 1800; easing.type: Easing.InOutSine }
+                                    NumberAnimation { from: 1.10; to: 1.0; duration: 1800; easing.type: Easing.InOutSine }
                                 }
                                 Canvas {
                                     anchors.fill: parent
-                                    property color glowColor: root.accent
+                                    property color glowColor: "#F5F2EB"
                                     antialiasing: true
                                     onGlowColorChanged: requestPaint()
                                     onPaint: {
@@ -5057,8 +5406,8 @@ Scope {
                                         ctx.reset();
                                         var cx = width / 2, cy = height / 2, r = Math.min(width, height) / 2;
                                         var g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-                                        g.addColorStop(0.0, Qt.rgba(glowColor.r, glowColor.g, glowColor.b, 0.55));
-                                        g.addColorStop(0.45, Qt.rgba(glowColor.r, glowColor.g, glowColor.b, 0.22));
+                                        g.addColorStop(0.0, Qt.rgba(glowColor.r, glowColor.g, glowColor.b, 0.36));
+                                        g.addColorStop(0.5, Qt.rgba(glowColor.r, glowColor.g, glowColor.b, 0.14));
                                         g.addColorStop(1.0, Qt.rgba(glowColor.r, glowColor.g, glowColor.b, 0));
                                         ctx.fillStyle = g;
                                         ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
@@ -5069,7 +5418,7 @@ Scope {
                                 anchors.centerIn: parent
                                 width: 16; height: 16
                                 kind: "coffee"
-                                color: root.keepAwake ? root.accent : pal.fg2
+                                color: root.keepAwake ? "#F5F2EB" : pal.fg2
                                 Behavior on color { ColorAnimation { duration: 220 } }
                             }
                             MouseArea {
@@ -5229,8 +5578,8 @@ Scope {
                             transform: Translate { x: ccBtn.dragOffset }
                             Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                             visible: root.barWidgetEnabled("controlCenter")
-                            // the widget grows to the right while a privacy dot is showing, so the dot sits beside the icon
-                            readonly property bool dotsOn: root.privacyAny && root.barWidgetEnabled("privacy")
+                            // the widget grows to the right while a screen-share dot is showing, so the dot sits beside the icon
+                            readonly property bool dotsOn: (root.privacy.share.length > 0 || root.recording) && root.barWidgetEnabled("privacy")
                             width: root.barWidgetEnabled("controlCenter") ? 30 + (dotsOn ? ccDots.width + 2 : 0) : 0; height: 28
                             Behavior on width { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
                             Rectangle {
@@ -5268,6 +5617,60 @@ Scope {
                                     else rightRow.endDrag("controlCenter");
                                 }
                                 onCentroidChanged: if (active) rightRow.dragTo("controlCenter", centroid.scenePosition.x)
+                            }
+                        }
+                        // privacy: green dot beside the clock/calendar while an app uses the mic or camera,
+                        // orange when access is revoked/blocked and nothing is currently active. Click to manage.
+                        Item {
+                            id: privBtn
+                            x: rightRow.slotX("privacy")
+                            property real dragOffset: 0
+                            z: rightRow.dragId === "privacy" ? 50 : 0
+                            scale: rightRow.dragId === "privacy" ? 1.08 : 1
+                            transform: Translate { x: privBtn.dragOffset }
+                            Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                            readonly property bool active: root.privacyCamMic
+                            visible: root.barWidgetEnabled("privacy") && root.privacyIndicatorVisible
+                            width: visible ? 20 : 0; height: 28
+                            Behavior on width { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: parent.width - 2; height: 22; radius: 11
+                                color: ui.pop === "priv" ? pal.hover : (privMouse.containsMouse ? pal.hover : "transparent")
+                            }
+                            Item {
+                                anchors.centerIn: parent
+                                width: 14; height: 14
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: 14; height: 14; radius: 7
+                                    color: privBtn.active ? Qt.rgba(0.188, 0.820, 0.345, 0.22) : Qt.rgba(1.0, 0.624, 0.039, 0.22)
+                                }
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: 8; height: 8; radius: 4
+                                    color: privBtn.active ? "#30D158" : "#FF9F0A"
+                                    border.width: 0.5
+                                    border.color: Qt.rgba(0, 0, 0, 0.28)
+                                }
+                            }
+                            MouseArea {
+                                id: privMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: ui.openPop("priv", privBtn.mapToItem(ui, 0, 0).x + privBtn.width / 2)
+                            }
+                            DragHandler {
+                                target: null
+                                xAxis.enabled: true
+                                yAxis.enabled: false
+                                acceptedButtons: Qt.LeftButton
+                                onActiveChanged: {
+                                    if (active) rightRow.beginDrag("privacy");
+                                    else rightRow.endDrag("privacy");
+                                }
+                                onCentroidChanged: if (active) rightRow.dragTo("privacy", centroid.scenePosition.x)
                             }
                         }
                         // clock
@@ -5316,7 +5719,7 @@ Scope {
                     z: 10
                     width: 330
                     height: Math.min(volCol.height + 28, ui.height - root.barHeight - 40)
-                    x: Math.max(6, Math.min(ui.width - width * root.barPopupScale - 8, ui.menuX - width / 2))
+                    x: Math.max(6, Math.min(ui.width - width * root.barPopupScale - 8, ui.anchorFor("vol") - width / 2))
                     y: root.barHeight + 6
                     opacity: ui.pop === "vol" ? 1 : 0
                     visible: opacity > 0
@@ -5460,7 +5863,7 @@ Scope {
                     z: 10
                     width: 250
                     height: kbCol.height + 16
-                    x: Math.max(6, Math.min(ui.width - width * root.barPopupScale - 8, ui.menuX - width / 2))
+                    x: Math.max(6, Math.min(ui.width - width * root.barPopupScale - 8, ui.anchorFor("kb") - width / 2))
                     y: root.barHeight + 6
                     opacity: ui.pop === "kb" ? 1 : 0
                     visible: opacity > 0
@@ -6351,7 +6754,7 @@ Scope {
                     z: 10
                     width: 260
                     height: menuCol.height + 14
-                    x: Math.max(6, Math.min(ui.width - width * root.barPopupScale - 6, ui.menuX - 4))
+                    x: Math.max(6, Math.min(ui.width - width * root.barPopupScale - 6, ui.anchorFor("menu") - 4))
                     y: root.barHeight + 3
                     opacity: ui.isMenu ? 1 : 0
                     visible: opacity > 0
@@ -6474,7 +6877,7 @@ Scope {
                     }
                     width: 260
                     height: Math.min(trayCol.height + 14, root.popRoom - 20)
-                    x: Math.max(6, Math.min(ui.width - width * root.barPopupScale - 6, ui.menuX - 4))
+                    x: Math.max(6, Math.min(ui.width - width * root.barPopupScale - 6, ui.anchorFor("tray") - 4))
                     y: root.barHeight + 3
                     opacity: shown ? 1 : 0
                     visible: opacity > 0
@@ -6631,7 +7034,7 @@ Scope {
                     z: 10
                     width: 320
                     height: wifiCol.height + 24
-                    x: Math.max(6, Math.min(ui.width - width * root.barPopupScale - 8, ui.menuX + 14 - width / 2))
+                    x: Math.max(6, Math.min(ui.width - width * root.barPopupScale - 8, ui.anchorFor("wifi") + 14 - width / 2))
                     y: root.barHeight + 6
                     opacity: ui.pop === "wifi" ? 1 : 0
                     visible: opacity > 0
@@ -6909,7 +7312,7 @@ Scope {
                     z: 10
                     width: 320
                     height: btCol.height + 24
-                    x: Math.max(6, Math.min(ui.width - width * root.barPopupScale - 8, ui.menuX + 14 - width / 2))
+                    x: Math.max(6, Math.min(ui.width - width * root.barPopupScale - 8, ui.anchorFor("bt") + 14 - width / 2))
                     y: root.barHeight + 6
                     opacity: ui.pop === "bt" ? 1 : 0
                     visible: opacity > 0
@@ -7073,7 +7476,7 @@ Scope {
                     z: 10
                     width: 312
                     height: batCol.height + 24
-                    x: Math.max(6, Math.min(ui.width - width * root.barPopupScale - 8, ui.menuX + 14 - width / 2))
+                    x: Math.max(6, Math.min(ui.width - width * root.barPopupScale - 8, ui.anchorFor("bat") + 14 - width / 2))
                     y: root.barHeight + 6
                     opacity: ui.pop === "bat" ? 1 : 0
                     visible: opacity > 0
@@ -7223,6 +7626,264 @@ Scope {
                                 t: pal
                                 checked: root.turbo
                                 onToggled: v => { root.setCpufreqTurbo(v); root.turbo = v; }
+                            }
+                        }
+                    }
+                }
+
+                // ═════════ privacy: active microphone / camera access + revoke permissions ═════════
+                Item {
+                    id: privPop
+                    z: 10
+                    width: 368
+                    height: Math.min(privCol.height + 28, ui.height - root.barHeight - 20)
+                    x: Math.max(6, Math.min(ui.width - width * root.barPopupScale - 8, ui.anchorFor("priv") + 14 - width / 2))
+                    y: root.barHeight + 6
+                    opacity: ui.pop === "priv" ? 1 : 0
+                    visible: opacity > 0
+                    scale: root.barPopupScale * (ui.pop === "priv" ? 1 : 0.96)
+                    transformOrigin: Item.Top
+                    Behavior on opacity { NumberAnimation { duration: 110 } }
+                    Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+
+                    LGlass {
+                        anchors.fill: parent
+                        backdrop: glassBackdrop.item
+                        shaderUrl: root.glassShaderUrl
+                        liquid: root.liquidActive
+                        dark: root.darkMode
+                        bx: privPop.x; by: privPop.y
+                        cornerR: 24
+                        tint: root.glassOpacity
+                        thickness: 24
+                        strength: 0.7 * root.glassLiquid
+                        rim: root.glassRim
+                        grain: root.glassGrain
+                        blur: root.glassBlur
+                        debug: root.glassDebug
+                        onShaderError: root.glassState = "failed"
+                    }
+                    MouseArea { anchors.fill: parent }
+
+                    Flickable {
+                        id: privFlick
+                        x: 0; y: 14
+                        width: parent.width
+                        height: parent.height - 28
+                        contentWidth: width
+                        contentHeight: privCol.height
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        interactive: contentHeight > height
+
+                        Column {
+                            id: privCol
+                            x: 16
+                            width: privFlick.width - 32
+                            spacing: 8
+
+                            // header
+                            Item {
+                                width: parent.width; height: 26
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: "Privacy"
+                                    color: pal.fg
+                                    font.family: pal.fam; font.pixelSize: 17; font.weight: Font.DemiBold
+                                }
+                                Text {
+                                    anchors.right: parent.right; anchors.rightMargin: 2
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: root.privacyCamMic ? (root.privacyEntries.length + (root.privacyEntries.length === 1 ? " app active" : " apps active"))
+                                          : (root.privacyBlocked.length > 0 ? root.privacyBlocked.length + " blocked" : "Nothing active")
+                                    color: root.privacyCamMic ? "#30D158" : pal.fg2
+                                    font.family: pal.fam; font.pixelSize: 12
+                                }
+                            }
+
+                            // active microphone / camera streams
+                            Text {
+                                visible: root.privacyEntries.length === 0
+                                width: parent.width
+                                topPadding: 2
+                                wrapMode: Text.WordWrap
+                                text: "No app is using your microphone or camera."
+                                color: pal.fg2
+                                font.family: pal.fam; font.pixelSize: 12
+                            }
+                            Repeater {
+                                model: root.privacyEntries
+                                delegate: Rectangle {
+                                    id: pRow
+                                    required property var modelData
+                                    width: privCol.width
+                                    height: 56
+                                    radius: 16
+                                    color: pal.tile
+                                    border.width: 1; border.color: pal.tileBorder
+
+                                    Rectangle {
+                                        x: 10; anchors.verticalCenter: parent.verticalCenter
+                                        width: 32; height: 32; radius: 16
+                                        color: pRow.modelData.color
+                                        Glyph { anchors.centerIn: parent; width: 16; height: 16; kind: pRow.modelData.glyph; color: "white" }
+                                    }
+                                    Column {
+                                        x: 52
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: parent.width - 52 - 88
+                                        spacing: 2
+                                        Text {
+                                            width: parent.width; elide: Text.ElideRight
+                                            text: pRow.modelData.app
+                                            color: pal.fg
+                                            font.family: pal.fam; font.pixelSize: 13; font.weight: Font.DemiBold
+                                        }
+                                        Text {
+                                            width: parent.width; elide: Text.ElideRight
+                                            text: pRow.modelData.label + (pRow.modelData.pid > 0 ? " \u00b7 PID " + pRow.modelData.pid : "")
+                                                + (pRow.modelData.direct ? " \u00b7 direct device" : "")
+                                            color: pal.fg2
+                                            font.family: pal.fam; font.pixelSize: 11
+                                        }
+                                    }
+                                    Rectangle {
+                                        anchors.right: parent.right; anchors.rightMargin: 10
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 70; height: 26; radius: 13
+                                        color: revokeMa.containsMouse ? "#FF453A" : Qt.rgba(1.0, 0.271, 0.227, 0.16)
+                                        border.width: 1; border.color: Qt.rgba(1.0, 0.271, 0.227, 0.35)
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: "Revoke"
+                                            color: revokeMa.containsMouse ? "white" : "#FF453A"
+                                            font.family: pal.fam; font.pixelSize: 11; font.weight: Font.DemiBold
+                                        }
+                                        MouseArea {
+                                            id: revokeMa
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: root.privacyRevoke(pRow.modelData.kind, pRow.modelData.app, pRow.modelData.nodeIds)
+                                        }
+                                    }
+                                }
+                            }
+
+                            // quick microphone mute while something is recording
+                            Rectangle {
+                                visible: root.privacy.mic.length > 0
+                                width: privCol.width; height: 44
+                                radius: 14
+                                color: pal.tile
+                                border.width: 1; border.color: pal.tileBorder
+                                Glyph {
+                                    x: 12; anchors.verticalCenter: parent.verticalCenter
+                                    width: 15; height: 15
+                                    kind: "mic"; flag: root.micMuted
+                                    color: pal.fg
+                                }
+                                Text {
+                                    x: 38; anchors.verticalCenter: parent.verticalCenter
+                                    text: root.micMuted ? "Microphone muted" : "Microphone live"
+                                    color: pal.fg
+                                    font.family: pal.fam; font.pixelSize: 12
+                                }
+                                Rectangle {
+                                    anchors.right: parent.right; anchors.rightMargin: 10
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 68; height: 26; radius: 13
+                                    color: micMuteMa.containsMouse ? Qt.rgba(1.0, 0.624, 0.039, 0.32) : Qt.rgba(1.0, 0.624, 0.039, 0.16)
+                                    border.width: 1; border.color: Qt.rgba(1.0, 0.624, 0.039, 0.32)
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: root.micMuted ? "Unmute" : "Mute"
+                                        color: "#FF9F0A"
+                                        font.family: pal.fam; font.pixelSize: 11; font.weight: Font.DemiBold
+                                    }
+                                    MouseArea {
+                                        id: micMuteMa
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.toggleMicMute()
+                                    }
+                                }
+                            }
+
+                            // revoked apps (stay blocked until allowed again)
+                            Text {
+                                visible: root.privacyBlocked.length > 0
+                                width: parent.width
+                                topPadding: 4
+                                text: "Blocked"
+                                color: pal.fg2
+                                font.family: pal.fam; font.pixelSize: 11; font.weight: Font.DemiBold
+                            }
+                            Repeater {
+                                model: root.privacyBlocked
+                                delegate: Rectangle {
+                                    id: bRow
+                                    required property var modelData
+                                    width: privCol.width; height: 44
+                                    radius: 14
+                                    color: pal.tile
+                                    border.width: 1; border.color: pal.tileBorder
+                                    Glyph {
+                                        x: 12; anchors.verticalCenter: parent.verticalCenter
+                                        width: 15; height: 15
+                                        kind: bRow.modelData.kind === "mic" ? "mic" : "camera"
+                                        flag: true
+                                        color: pal.fg2
+                                    }
+                                    Column {
+                                        x: 38
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: parent.width - 38 - 82
+                                        spacing: 1
+                                        Text {
+                                            width: parent.width; elide: Text.ElideRight
+                                            text: bRow.modelData.app
+                                            color: pal.fg
+                                            font.family: pal.fam; font.pixelSize: 12
+                                        }
+                                        Text {
+                                            width: parent.width; elide: Text.ElideRight
+                                            text: root.privacyKindLabel(bRow.modelData.kind) + " \u00b7 blocked"
+                                            color: pal.fg2
+                                            font.family: pal.fam; font.pixelSize: 10
+                                        }
+                                    }
+                                    Rectangle {
+                                        anchors.right: parent.right; anchors.rightMargin: 10
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 62; height: 26; radius: 13
+                                        color: allowMa.containsMouse ? Qt.rgba(0.188, 0.820, 0.345, 0.30) : Qt.rgba(0.188, 0.820, 0.345, 0.14)
+                                        border.width: 1; border.color: Qt.rgba(0.188, 0.820, 0.345, 0.32)
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: "Allow"
+                                            color: "#30D158"
+                                            font.family: pal.fam; font.pixelSize: 11; font.weight: Font.DemiBold
+                                        }
+                                        MouseArea {
+                                            id: allowMa
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: root.privacyAllow(bRow.modelData.key)
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text {
+                                width: parent.width
+                                topPadding: 2
+                                wrapMode: Text.WordWrap
+                                text: "Revoke disconnects the app from the device and keeps it blocked until you choose Allow. Apps using the camera directly (not through PipeWire) are closed when revoked."
+                                color: pal.fg3
+                                font.family: pal.fam; font.pixelSize: 11
                             }
                         }
                     }
@@ -7761,7 +8422,7 @@ Scope {
                         // ── privacy: which apps use the microphone / camera / screen (only while something is active) ──
                         Item {
                             id: ccPriv
-                            visible: root.privacyAny && root.barWidgetEnabled("privacy")
+                            visible: (root.privacyAny || root.privacyBlocked.length > 0) && root.barWidgetEnabled("privacy")
                             width: parent.width
                             height: visible ? root.privacyRows.length * 46 + 14 : 0
                             CCTile { anchors.fill: parent; t: pal; gx: ccg; radius: 22 }
@@ -7775,11 +8436,27 @@ Scope {
                                         required property var modelData
                                         width: parent.width; height: 46
                                         Rectangle {
+                                            id: prIcon
                                             x: 4
                                             anchors.verticalCenter: parent.verticalCenter
                                             width: 30; height: 30; radius: 15
                                             color: pr.modelData.c
-                                            Glyph { anchors.centerIn: parent; width: 15; height: 15; kind: pr.modelData.glyph; color: "white" }
+                                            readonly property bool canRevoke: pr.modelData.k === "mic" || pr.modelData.k === "cam"
+                                            scale: (prIconMa.containsMouse && canRevoke) ? 1.1 : 1
+                                            Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                                            Glyph { anchors.centerIn: parent; width: 15; height: 15; kind: pr.modelData.glyph; flag: !!pr.modelData.flag; color: "white" }
+                                            MouseArea {
+                                                id: prIconMa
+                                                anchors.fill: parent
+                                                enabled: prIcon.canRevoke
+                                                hoverEnabled: prIcon.canRevoke
+                                                cursorShape: prIcon.canRevoke ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                                onClicked: {
+                                                    if (!prIcon.canRevoke) return;
+                                                    if (pr.modelData.revoked) root.privacyAllowKind(pr.modelData.k);
+                                                    else root.privacyRevokeAll(pr.modelData.k);
+                                                }
+                                            }
                                         }
                                         Column {
                                             x: 44
