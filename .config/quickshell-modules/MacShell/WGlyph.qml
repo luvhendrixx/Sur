@@ -146,6 +146,7 @@ Canvas {
             rrect(2, 4.6, 14, 9.6, 2.2); ctx.stroke();
             circ(9, 9.4, 2.7); ctx.stroke();
             line(6.8, 3, 11.2, 3);
+            if (flag) line(2.5, 2.5, 15.5, 15.5);
         } else if (k === "ethernet") {
         // Apple's Ethernet symbol: <···>
         poly([5.2, 4.6, 1.6, 9, 5.2, 13.4], false);
