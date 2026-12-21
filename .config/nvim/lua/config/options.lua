@@ -3,3 +3,4 @@
 -- Add any additional options here
 
 vim.g.lumin_mono = true
+vim.opt.relativenumber = false
