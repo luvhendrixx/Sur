@@ -483,6 +483,38 @@ Scope {
                     color: "transparent"; border.width: 1; border.color: "white"
                 }
             }
+            // battery
+            Item {
+                visible: gl.kind === "battery"; anchors.fill: parent
+                Rectangle {
+                    x: 1; y: 4; width: 12.4; height: 8.4; radius: 2.2
+                    color: "transparent"; border.width: 1.4; border.color: "white"
+                    Rectangle { x: 1.6; y: 1.6; width: 7; height: 2.4; radius: 1.1; color: "white" }
+                }
+                Rectangle { x: 14.2; y: 6.4; width: 1.5; height: 3.6; radius: 0.75; color: "white" }
+            }
+            // privacy (padlock)
+            Item {
+                visible: gl.kind === "privacy"; anchors.fill: parent
+                Rectangle {
+                    x: 4.5; y: 2; width: 7; height: 7.5; radius: 3.5
+                    color: "transparent"; border.width: 1.5; border.color: "white"
+                }
+                Rectangle { x: 2.5; y: 7; width: 11; height: 7; radius: 2; color: "white" }
+                Rectangle { x: 7.2; y: 9.4; width: 1.6; height: 2.6; radius: 0.8; color: gl.c2 }
+            }
+            // caffeine (coffee cup)
+            Item {
+                visible: gl.kind === "caffeine"; anchors.fill: parent
+                Rectangle { x: 2; y: 5.4; width: 9.6; height: 7; radius: 2; color: "white" }
+                Rectangle {
+                    x: 11.2; y: 6.9; width: 3.6; height: 4.2; radius: 1.8
+                    color: "transparent"; border.width: 1.4; border.color: "white"
+                }
+                Rectangle { x: 1.2; y: 13; width: 12.2; height: 1.6; radius: 0.8; color: "white" }
+                Rectangle { x: 5; y: 1.4; width: 1.4; height: 2.8; radius: 0.7; color: "white"; rotation: 14 }
+                Rectangle { x: 8.6; y: 1.1; width: 1.4; height: 2.8; radius: 0.7; color: "white"; rotation: -14 }
+            }
             // widgets (three tiles)
             Item {
                 visible: gl.kind === "widgets"; anchors.fill: parent
@@ -553,7 +585,13 @@ Scope {
             { id: "dock",       name: "Dock",         glyph: "dock",       c1: "#4FA8FF", c2: "#0A6CFF",
               keys: "size icon magnification zoom spacing margin distance edge position top left right bottom side behaviour behavior hide delay labels tooltip indicators bounce trash trashcan display monitor preview thumbnail applications apps pinned keep reset" },
             { id: "menubar",    name: "Menu Bar",     glyph: "menubar",    c1: "#7D7AFF", c2: "#4B48D6",
-              keys: "panel bar height clock date seconds 24 hour workspace number help battery percentage inside beside tray search spotlight week monday style liquid bluetooth widget caffeine coffee keep awake sleep inhibit arrange order reorder drag icon status" },
+              keys: "panel bar height clock date seconds 24 hour workspace number help tray search spotlight week monday style liquid bluetooth widget arrange order reorder drag icon status" },
+            { id: "battery",    name: "Battery",      glyph: "battery",    c1: "#34C759", c2: "#0A9F3A",
+              keys: "battery power health capacity cycles charge energy charge rate power draw power mode balanced performance power save turbo boost auto-cpufreq percentage inside beside menu bar status" },
+            { id: "privacy",    name: "Privacy",      glyph: "privacy",    c1: "#5E5CE6", c2: "#3634C9",
+              keys: "privacy microphone camera screen sharing indicator dot orange green blocked revoked allow revoke app access manage" },
+            { id: "caffeine",   name: "Caffeine",     glyph: "caffeine",   c1: "#FFB340", c2: "#E07B00",
+              keys: "caffeine coffee keep awake sleep inhibit systemd idle control center tile menu bar" },
             { id: "appearance", name: "Appearance",   glyph: "appearance", c1: "#636366", c2: "#1C1C1E",
               keys: "theme dark light mode accent color glass liquid apple style translucency blur corner radius font" },
             { id: "widgets",    name: "Widgets",      glyph: "widgets",    c1: "#FF6482", c2: "#FF375F",
@@ -596,8 +634,15 @@ Scope {
             fwdStack = f;
             cur = p;
         }
-        onCurChanged: flick.contentY = 0
-        onVisibleChanged: if (!visible) root.teardownEditing()   // closing Settings (any way) saves + ends widget editing
+        onCurChanged: { flick.contentY = 0; refreshPaneData(); }
+        onVisibleChanged: {
+            if (!visible) root.teardownEditing();   // closing Settings (any way) saves + ends widget editing
+            else refreshPaneData();
+        }
+        function refreshPaneData() {
+            var p = panes[cur];
+            if (p && p.id === "battery" && root.bar) { root.bar.cpufreqProbe(); root.bar.refreshBatteryExtras(); }
+        }
 
         Shortcut { sequences: ["Escape", "Ctrl+W"]; onActivated: prefsWindow.visible = false }
 
@@ -949,7 +994,7 @@ Scope {
                     x: 22
                     y: 6
                     width: flick.width - 44
-                    sourceComponent: [paneGeneral, paneProfile, paneDock, paneMenuBar, paneAppearance, paneWidgets, paneReminders, paneAbout][prefsWindow.cur]
+                    sourceComponent: [paneGeneral, paneProfile, paneDock, paneMenuBar, paneBattery, panePrivacy, paneCaffeine, paneAppearance, paneWidgets, paneReminders, paneAbout][prefsWindow.cur]
                     onLoaded: fadeIn.restart()
                 }
             }
@@ -1636,28 +1681,6 @@ Scope {
                     t: pal
                     SRow {
                         t: pal
-                        title: "Battery percentage"
-                        SSwitch {
-                            t: pal
-                            checked: root.bar ? root.bar.showBatteryPercent : false
-                            onToggled: v => { if (root.bar) root.bar.showBatteryPercent = v; }
-                        }
-                    }
-                    SRow {
-                        t: pal
-                        title: "Battery percentage style"
-                        subtitle: "Show the percentage beside the battery, or inside the battery icon"
-                        SSegmented {
-                            t: pal
-                            model: ["Beside", "Inside"]
-                            segWidth: 76
-                            opacity: (root.bar && root.bar.showBatteryPercent) ? 1 : 0.4
-                            current: root.bar && root.bar.batteryPercentStyle === "inside" ? 1 : 0
-                            onPicked: i => { if (root.bar) root.bar.batteryPercentStyle = (i === 1 ? "inside" : "beside"); }
-                        }
-                    }
-                    SRow {
-                        t: pal
                         title: "Faster glass refresh"
                         subtitle: "Refresh the backdrop more often so popovers, Spotlight and the Dock open on fresher pixels. Turn off to save GPU."
                         SSwitch {
@@ -1717,22 +1740,12 @@ Scope {
                         SSwitch { t: pal; checked: root.bar ? root.bar.barWidgetEnabled("reminders") : true; onToggled: v => { if (root.bar) root.bar.setBarWidget("reminders", v); } }
                     }
                     SRow {
-                        t: pal; title: "Caffeine"
-                        subtitle: "Coffee icon in the status cluster; click it to keep the computer awake (the icon glows while active)"
-                        SSwitch { t: pal; checked: root.bar ? root.bar.barWidgetEnabled("caffeine") : false; onToggled: v => { if (root.bar) root.bar.setBarWidget("caffeine", v); } }
-                    }
-                    SRow {
                         t: pal; title: "Wi-Fi and network"
                         SSwitch { t: pal; checked: root.bar ? root.bar.barWidgetEnabled("wifi") : true; onToggled: v => { if (root.bar) root.bar.setBarWidget("wifi", v); } }
                     }
                     SRow {
                         t: pal; title: "Spotlight search"
                         SSwitch { t: pal; checked: root.bar ? root.bar.showSearch : true; onToggled: v => { if (root.bar) root.bar.showSearch = v; } }
-                    }
-                    SRow {
-                        t: pal; title: "Privacy indicators"
-                        subtitle: "Green dot beside the clock while an app uses the mic or camera; click it to inspect and revoke access"
-                        SSwitch { t: pal; checked: root.bar ? root.bar.barWidgetEnabled("privacy") : true; onToggled: v => { if (root.bar) root.bar.setBarWidget("privacy", v); } }
                     }
                     SRow {
                         t: pal; title: "Control Center"
@@ -1909,6 +1922,253 @@ Scope {
                 SLabel {
                     t: pal
                     text: "Translucency, accent color, appearance and font are in Appearance. Commands (terminal, launcher, files, clipboard) can be edited in ~/.config/macbar/settings.json."
+                }
+            }
+        }
+
+        // ── Battery: health/energy/power details and power modes (the popover stays minimal) ──
+        Component {
+            id: paneBattery
+            Column {
+                spacing: 10
+                readonly property var b: root.bar
+
+                SLabel { t: pal; header: true; text: "Battery" }
+                SCard {
+                    t: pal
+                    SRow {
+                        t: pal
+                        title: "Charge"
+                        subtitle: (b && b.hasBattery) ? b.batLine : "No battery detected"
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: (b && b.hasBattery) ? b.batPct + "%" : "\u2014"
+                            color: (b && b.hasBattery && b.batPct <= 15 && !b.charging) ? "#FF453A" : pal.text
+                            font.family: pal.fam; font.pixelSize: 14; font.weight: Font.DemiBold
+                        }
+                    }
+                    Repeater {
+                        model: (b && b.hasBattery) ? b.batStats : []
+                        delegate: SRow {
+                            required property var modelData
+                            t: pal
+                            title: modelData.label
+                            subtitle: modelData.label === "Health" ? "Full-charge capacity compared with the battery's design capacity; it drops gradually with age."
+                                    : modelData.label === "Energy" ? "Current stored energy and the battery's current full capacity, in watt-hours."
+                                    : modelData.label === "Cycles" ? "Full charge cycles counted since the battery was manufactured."
+                                    : "Live charge or discharge power; a positive draw while unplugged is normal."
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: modelData.value
+                                color: modelData.color !== undefined ? modelData.color : pal.text
+                                font.family: pal.fam; font.pixelSize: 14; font.weight: Font.DemiBold
+                            }
+                        }
+                    }
+                    SRow {
+                        t: pal
+                        visible: !(b && b.hasBattery)
+                        title: "No battery found"
+                        subtitle: "UPower did not report a battery for this machine."
+                    }
+                }
+                SLabel {
+                    t: pal
+                    visible: b && b.hasBattery
+                    text: "Health below 80% is typical for an older battery; below 70% is shown in orange as a hint to consider a replacement."
+                }
+
+                SLabel { t: pal; header: true; text: "Power" }
+                SCard {
+                    t: pal
+                    SRow {
+                        t: pal
+                        title: "Power Mode"
+                        subtitle: "Performance and Power Save force a CPU governor; Balanced hands control back to the auto-cpufreq daemon, which decides from the power state."
+                        SSegmented {
+                            t: pal
+                            model: ["Performance", "Balanced", "Power Save"]
+                            segWidth: 92
+                            current: (b && b.powerMode === "performance") ? 0 : ((b && b.powerMode === "powersave") ? 2 : 1)
+                            onPicked: i => { if (b) b.setCpufreqMode(b.cpufreqModes[i].id); }
+                        }
+                    }
+                    SRow {
+                        t: pal
+                        title: "Turbo Boost"
+                        subtitle: "On keeps boost clocks available at all times; off lets the daemon decide based on workload and power state."
+                        SSwitch {
+                            t: pal
+                            checked: b ? b.turbo : false
+                            onToggled: v => { if (b) { b.setCpufreqTurbo(v); b.turbo = v; } }
+                        }
+                    }
+                }
+                SLabel {
+                    t: pal
+                    visible: b && b.cpuGov !== ""
+                    text: b ? (b.powerMode === "balanced"
+                               ? "Current governor: " + b.cpuGov + " (balanced \u00b7 auto-cpufreq decides)"
+                               : "Current governor: " + b.cpuGov + " (forced by " + b.powerMode + ")")
+                            : ""
+                }
+                SLabel {
+                    t: pal
+                    text: "Power Mode and Turbo Boost use auto-cpufreq through pkexec, so changing them may ask for your password. These details live here so the menu bar battery popover stays minimal."
+                }
+
+                SLabel { t: pal; header: true; text: "Menu Bar" }
+                SCard {
+                    t: pal
+                    SRow {
+                        t: pal
+                        title: "Battery percentage"
+                        subtitle: "Show the charge percentage next to the battery icon in the menu bar."
+                        SSwitch {
+                            t: pal
+                            checked: b ? b.showBatteryPercent : false
+                            onToggled: v => { if (b) b.showBatteryPercent = v; }
+                        }
+                    }
+                    SRow {
+                        t: pal
+                        title: "Battery percentage style"
+                        subtitle: "Beside the icon like recent macOS, or inside the battery icon for a compact look."
+                        SSegmented {
+                            t: pal
+                            model: ["Beside", "Inside"]
+                            segWidth: 76
+                            opacity: (b && b.showBatteryPercent) ? 1 : 0.4
+                            current: (b && b.batteryPercentStyle === "inside") ? 1 : 0
+                            onPicked: i => { if (b) b.batteryPercentStyle = (i === 1 ? "inside" : "beside"); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── Privacy: indicator behavior, active streams and revoked apps in one place ──
+        Component {
+            id: panePrivacy
+            Column {
+                spacing: 10
+                readonly property var b: root.bar
+
+                SLabel { t: pal; header: true; text: "Privacy" }
+                SCard {
+                    t: pal
+                    SRow {
+                        t: pal
+                        title: "Privacy indicators"
+                        subtitle: "Show plain dots beside the clock: green while the microphone, camera or screen recording is active, orange while an app is blocked."
+                        SSwitch {
+                            t: pal
+                            checked: b ? b.barWidgetEnabled("privacy") : true
+                            onToggled: v => { if (b) b.setBarWidget("privacy", v); }
+                        }
+                    }
+                }
+
+                SLabel { t: pal; header: true; text: "Active Now" }
+                SCard {
+                    t: pal
+                    SRow {
+                        t: pal
+                        visible: !b || b.privacyEntries.length === 0
+                        title: "Nothing active"
+                        subtitle: "No app is using the microphone or camera right now."
+                    }
+                    Repeater {
+                        model: b ? b.privacyEntries : []
+                        delegate: SRow {
+                            required property var modelData
+                            t: pal
+                            title: modelData.app
+                            subtitle: modelData.label
+                                      + (b && b.privacyElapsed(modelData.key) !== "" ? " \u00b7 " + b.privacyElapsed(modelData.key) : "")
+                                      + (modelData.pid > 0 ? " \u00b7 PID " + modelData.pid : "")
+                                      + (modelData.direct ? " \u00b7 direct device" : "")
+                            SButton {
+                                t: pal; text: "Revoke"; destructive: true
+                                onClicked: if (b) b.privacyRevoke(modelData.kind, modelData.app, modelData.nodeIds);
+                            }
+                        }
+                    }
+                }
+
+                SLabel { t: pal; header: true; text: "Blocked Apps" }
+                SCard {
+                    t: pal
+                    SRow {
+                        t: pal
+                        visible: !b || b.privacyBlocked.length === 0
+                        title: "No apps blocked"
+                        subtitle: "Revoking access from the privacy popover or Control Center adds the app here until you allow it again."
+                    }
+                    Repeater {
+                        model: b ? b.privacyBlocked : []
+                        delegate: SRow {
+                            required property var modelData
+                            t: pal
+                            title: modelData.app
+                            subtitle: (b ? b.privacyKindLabel(modelData.kind) : "Device") + " access revoked"
+                            SButton {
+                                t: pal; text: "Allow"
+                                onClicked: if (b) b.privacyAllow(modelData.key);
+                            }
+                        }
+                    }
+                    SRow {
+                        t: pal
+                        visible: b && b.privacyBlocked.length > 1
+                        title: "Allow all blocked apps"
+                        subtitle: "Restore access for every revoked app and capability."
+                        SButton { t: pal; text: "Allow All"; onClicked: if (b) b.privacyAllowAll(); }
+                    }
+                }
+                SLabel {
+                    t: pal
+                    text: "Revoking stops the app's current microphone or camera stream and keeps it blocked until you allow it again. The same state is shared by the menu bar indicator, the privacy popover and Control Center's Privacy card."
+                }
+            }
+        }
+
+        // ── Caffeine: keep-awake switch, menu bar icon and explanation ──
+        Component {
+            id: paneCaffeine
+            Column {
+                spacing: 10
+                readonly property var b: root.bar
+
+                SLabel { t: pal; header: true; text: "Caffeine" }
+                SCard {
+                    t: pal
+                    SRow {
+                        t: pal
+                        title: "Keep Awake"
+                        subtitle: b && b.keepAwake
+                                  ? "Active \u2014 idle sleep is blocked until you turn this off or restart."
+                                  : "Off \u2014 the computer can sleep normally."
+                        SSwitch {
+                            t: pal
+                            checked: b ? b.keepAwake : false
+                            onToggled: v => { if (b) b.keepAwake = v; }
+                        }
+                    }
+                    SRow {
+                        t: pal
+                        title: "Show in menu bar"
+                        subtitle: "Coffee icon in the right-side status cluster; while active it gets a quiet warm capsule instead of a glow."
+                        SSwitch {
+                            t: pal
+                            checked: b ? b.barWidgetEnabled("caffeine") : false
+                            onToggled: v => { if (b) b.setBarWidget("caffeine", v); }
+                        }
+                    }
+                }
+                SLabel {
+                    t: pal
+                    text: "Caffeine holds a systemd-inhibit lock (--what=idle:sleep), so the display and system stay awake while it is on. The menu bar icon and Control Center's Keep Awake tile share the same state \u2014 toggling either updates both."
                 }
             }
         }

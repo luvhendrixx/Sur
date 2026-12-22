@@ -205,6 +205,7 @@ Scope {
     readonly property var ccCatalog: [
         { id: "wifi",       label: "Wi-Fi",         glyph: "wifi",       w: 2, h: 1 },
         { id: "bluetooth",  label: "Bluetooth",     glyph: "bluetooth",  w: 1, h: 1 },
+        { id: "battery",    label: "Battery",       glyph: "bolt",       w: 2, h: 1 },
         { id: "airplane",   label: "Airplane Mode", glyph: "airplane",   w: 1, h: 1 },
         { id: "focus",      label: "Focus",         glyph: "moon",       w: 2, h: 1 },
         { id: "reminders",  label: "Reminders",     glyph: "reminders",  w: 2, h: 1 },
@@ -216,7 +217,7 @@ Scope {
         { id: "display",    label: "Display",       glyph: "sun",        w: 4, h: 1 },
         { id: "sound",      label: "Sound",         glyph: "speaker",    w: 4, h: 1 }
     ]
-    readonly property var ccDefault: ["wifi", "nowplaying", "bluetooth", "airplane", "focus", "reminders", "record", "nightshift", "keepawake", "display", "sound"]
+    readonly property var ccDefault: ["wifi", "nowplaying", "bluetooth", "airplane", "focus", "reminders", "record", "nightshift", "keepawake", "display", "sound", "battery"]
     function ccDef(id) {
         for (var i = 0; i < ccCatalog.length; i++) if (ccCatalog[i].id === id) return ccCatalog[i];
         return null;
@@ -1485,6 +1486,49 @@ Scope {
         if (bat.state === UPowerDeviceState.Discharging) { var r = fmtBatteryTime(bat.timeToEmpty); return r !== "" ? r + " remaining" : "On Battery"; }
         return "Power Adapter";
     }
+    // extra battery details for the power popover (health / energy / draw / cycles)
+    property int batCycles: -1
+    function refreshBatteryExtras() { if (!batExtrasProc.running) batExtrasProc.running = true; }
+    Process {
+        id: batExtrasProc
+        command: ["sh", "-c", "for f in /sys/class/power_supply/BAT*/cycle_count /sys/class/power_supply/CMB*/cycle_count; do [ -r \"$f\" ] && { cat \"$f\"; exit 0; }; done"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var n = parseInt(text.trim(), 10);
+                root.batCycles = isNaN(n) ? -1 : n;
+            }
+        }
+    }
+    // the display device has the live energy/rate, but health lives on the physical battery
+    readonly property var batHw: {
+        var ds = UPower.devices ? UPower.devices.values : [];
+        for (var i = 0; i < ds.length; i++) {
+            var d = ds[i];
+            if (d && d.isPresent && d.type === UPowerDeviceType.Battery) return d;
+        }
+        return null;
+    }
+    readonly property var batStats: {
+        if (!hasBattery) return [];
+        var out = [];
+        var hw = batHw || bat;
+        var h = hw.healthPercentage || 0;
+        if (h > 0 && h <= 1) h *= 100;
+        if (h > 0)
+            out.push({ label: "Health", value: Math.round(h) + "%", color: h < 70 ? "#FF9F0A" : pal.fg });
+        var e = bat.energy || 0, cap = bat.energyCapacity || 0;
+        if (cap > 0)
+            out.push({ label: "Energy", value: e.toFixed(1) + " / " + cap.toFixed(1) + " Wh" });
+        var rate = bat.changeRate;
+        if (rate !== undefined && rate !== null && isFinite(rate)) {
+            var w = Math.abs(rate);
+            var lbl = charging ? "Charge rate" : (bat.state === UPowerDeviceState.Discharging ? "Power draw" : "Power");
+            out.push({ label: lbl, value: w.toFixed(1) + " W", color: charging && w > 0.05 ? "#30D158" : pal.fg });
+        }
+        if (root.batCycles >= 0)
+            out.push({ label: "Cycles", value: String(root.batCycles) });
+        return out;
+    }
 
     // media
     readonly property var player: {
@@ -2007,6 +2051,12 @@ Scope {
         })]);
         if (sig === root._privacySig) return;
         root._privacySig = sig;
+        var now = Date.now(), oldSince = root.privacySince || {}, since = {};
+        for (var si = 0; si < streams.length; si++) {
+            var sk = privacyKey(streams[si].kind, streams[si].app);
+            since[sk] = oldSince[sk] || now;
+        }
+        root.privacySince = since;
         root.privacy = { mic: mic, cam: cam, share: share, streams: streams };
     }
     readonly property bool privacyAny: privacy.mic.length > 0 || privacy.cam.length > 0 || privacy.share.length > 0 || recording
@@ -2070,7 +2120,7 @@ Scope {
     property var privacyBlocked: []
     property var privacyKillAt: ({})
     property var privacyKillCount: ({})
-    readonly property bool privacyIndicatorVisible: privacyCamMic || privacyBlocked.length > 0
+    readonly property bool privacyIndicatorVisible: privacyCamMic || recording || privacyBlocked.length > 0
     function privacyKey(kind, app) { return String(kind) + "|" + String(app || "").trim().toLowerCase(); }
     function privacyBlockedEntry(kind, app) {
         var k = privacyKey(kind, app), bs = privacyBlocked;
@@ -2178,6 +2228,27 @@ Scope {
         privacyBlocked = next;
         privacyKillCount = ({});
         privacyKillAt = ({});
+    }
+    function privacyAllowAll() {
+        if (privacyBlocked.length === 0) return;
+        privacyBlocked = [];
+        privacyKillCount = ({});
+        privacyKillAt = ({});
+    }
+    // when each visible stream started, so the privacy popover can show how long an app has held the device
+    property var privacySince: ({})
+    property real privacyNow: Date.now()
+    Timer { interval: 1000; repeat: true; running: root.privacyCamMic; onTriggered: root.privacyNow = Date.now() }
+    function fmtPrivacyElapsed(ms) {
+        if (!(ms > 0)) return "";
+        var s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+        return h > 0 ? (h + ":" + String(m).padStart(2, "0") + ":" + String(sec).padStart(2, "0"))
+                     : (m + ":" + String(sec).padStart(2, "0"));
+    }
+    function privacyElapsed(key) {
+        var t = root.privacySince ? root.privacySince[key] : 0;
+        if (!t) return "";
+        return fmtPrivacyElapsed(root.privacyNow - t);
     }
     Timer {
         id: privacyEnforceTimer
@@ -4296,7 +4367,12 @@ Scope {
                     a[name] = x;
                     popAnchor = a;
                 }
-                function anchorFor(name) { return popAnchor[name] || 0; }
+                function anchorFor(name) {
+                    var v = popAnchor[name];
+                    if (v !== undefined && v !== null) return v;
+                    // never let a right-side popover fall back to x = 0 (which would flash it by the logo)
+                    return name === "menu" ? 0 : ui.width;
+                }
                 property var menuModel: []
                 property string armed: ""
                 property int calYear: 2026
@@ -4479,7 +4555,7 @@ Scope {
                     if (pop === "rem") root.remResetDraft();
                     if (pop === "wifi") { root.wifiError = ""; root.scanWifi(); root.refreshConnections(); }
                     root.cfPopOpen = (pop === "bat");
-                    if (pop === "bat") root.cpufreqProbe();
+                    if (pop === "bat") { root.cpufreqProbe(); root.refreshBatteryExtras(); }
                     if (pop === "spot") {
                         spMode = "home"; spQuery = ""; spSel = 0; spExpanded = ({}); clipMenu = false;
                         spMenuEntry = null;
@@ -5270,6 +5346,11 @@ Scope {
                             readonly property bool pctBeside: root.showBatteryPercent && !pctInside
                             visible: root.hasBattery
                             width: root.hasBattery ? batRow.width + 14 : 0; height: 28
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: parent.width - 2; height: parent.height - 6; radius: 6
+                                color: batMouse.containsMouse || ui.pop === "bat" ? pal.hover : "transparent"
+                            }
                             Row {
                                 id: batRow
                                 anchors.centerIn: parent
@@ -5278,7 +5359,7 @@ Scope {
                                     visible: batBtn.pctBeside
                                     anchors.verticalCenter: parent.verticalCenter
                                     text: root.batPct + "%"
-                                    color: pal.fg
+                                    color: root.batPct <= 15 && !root.charging ? "#FF453A" : pal.fg
                                     font.family: pal.fam; font.pixelSize: 12
                                 }
                                 Item {
@@ -5351,7 +5432,13 @@ Scope {
                                     }
                                 }
                             }
-                            MouseArea { anchors.fill: parent; onClicked: { root.cpufreqProbe(); ui.openPop("bat", batBtn.mapToItem(ui, 0, 0).x + batBtn.width / 2); } }
+                            MouseArea {
+                                id: batMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: { root.cpufreqProbe(); root.refreshBatteryExtras(); ui.openPop("bat", batBtn.mapToItem(ui, 0, 0).x + batBtn.width / 2); }
+                            }
                             DragHandler {
                                 target: null
                                 xAxis.enabled: true
@@ -5378,48 +5465,23 @@ Scope {
                             width: root.barWidgetEnabled("caffeine") ? 28 : 0
                             height: 28
 
+                            // subtle macOS-style active state: a quiet warm capsule, no halo or breathing
                             Rectangle {
                                 anchors.centerIn: parent
-                                width: parent.width - 2; height: parent.height - 6; radius: 6
-                                color: caffMouse.containsMouse ? pal.hover : "transparent"
-                            }
-                            // soft white halo behind the cup: it only appears (and slowly breathes) while caffeine is on
-                            Item {
-                                anchors.centerIn: parent
-                                width: 30; height: 30
-                                opacity: root.keepAwake ? 1 : 0
-                                visible: opacity > 0
-                                Behavior on opacity { NumberAnimation { duration: 240 } }
-                                SequentialAnimation on scale {
-                                    running: root.keepAwake
-                                    loops: Animation.Infinite
-                                    NumberAnimation { from: 1.0; to: 1.10; duration: 1800; easing.type: Easing.InOutSine }
-                                    NumberAnimation { from: 1.10; to: 1.0; duration: 1800; easing.type: Easing.InOutSine }
-                                }
-                                Canvas {
-                                    anchors.fill: parent
-                                    property color glowColor: "#F5F2EB"
-                                    antialiasing: true
-                                    onGlowColorChanged: requestPaint()
-                                    onPaint: {
-                                        var ctx = getContext("2d");
-                                        ctx.reset();
-                                        var cx = width / 2, cy = height / 2, r = Math.min(width, height) / 2;
-                                        var g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-                                        g.addColorStop(0.0, Qt.rgba(glowColor.r, glowColor.g, glowColor.b, 0.36));
-                                        g.addColorStop(0.5, Qt.rgba(glowColor.r, glowColor.g, glowColor.b, 0.14));
-                                        g.addColorStop(1.0, Qt.rgba(glowColor.r, glowColor.g, glowColor.b, 0));
-                                        ctx.fillStyle = g;
-                                        ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
-                                    }
-                                }
+                                width: parent.width - 4; height: parent.height - 6; radius: 6
+                                color: root.keepAwake
+                                       ? (caffMouse.containsMouse ? Qt.rgba(1.0, 0.624, 0.039, 0.21) : Qt.rgba(1.0, 0.624, 0.039, 0.11))
+                                       : (caffMouse.containsMouse ? pal.hover : "transparent")
+                                border.width: root.keepAwake ? 1 : 0
+                                border.color: Qt.rgba(1.0, 0.624, 0.039, 0.22)
+                                Behavior on color { ColorAnimation { duration: 180 } }
                             }
                             Glyph {
                                 anchors.centerIn: parent
                                 width: 16; height: 16
                                 kind: "coffee"
-                                color: root.keepAwake ? "#F5F2EB" : pal.fg2
-                                Behavior on color { ColorAnimation { duration: 220 } }
+                                color: root.keepAwake ? (pal.dark ? "#FFB340" : "#B86E00") : pal.fg2
+                                Behavior on color { ColorAnimation { duration: 200 } }
                             }
                             MouseArea {
                                 id: caffMouse
@@ -5585,7 +5647,7 @@ Scope {
                             Rectangle {
                                 anchors.centerIn: parent
                                 width: parent.width - 2; height: parent.height - 6; radius: 6
-                                color: ui.pop === "cc" ? pal.hover : "transparent"
+                                color: ui.pop === "cc" || ccMouse.containsMouse ? pal.hover : "transparent"
                             }
                             Glyph { x: 7; anchors.verticalCenter: parent.verticalCenter; width: 16; height: 16; kind: "cc"; color: pal.fg }
                             // privacy dots like macOS: orange = microphone, green = camera, purple = screen sharing / recording
@@ -5606,7 +5668,13 @@ Scope {
                                     }
                                 }
                             }
-                            MouseArea { anchors.fill: parent; onClicked: ui.openPop("cc", 0) }
+                            MouseArea {
+                                id: ccMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: ui.openPop("cc", 0)
+                            }
                             DragHandler {
                                 target: null
                                 xAxis.enabled: true
@@ -5630,34 +5698,30 @@ Scope {
                             transform: Translate { x: privBtn.dragOffset }
                             Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                             readonly property bool active: root.privacyCamMic
+                            readonly property bool micOn: root.privacy.mic.length > 0
+                            readonly property bool camOn: root.privacy.cam.length > 0
                             visible: root.barWidgetEnabled("privacy") && root.privacyIndicatorVisible
                             width: visible ? 20 : 0; height: 28
                             Behavior on width { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-                            Rectangle {
+                            // plain dots only: green while microphone/camera/screen recording is active,
+                            // orange while an app is blocked (no halos, strokes or hover highlight)
+                            Row {
                                 anchors.centerIn: parent
-                                width: parent.width - 2; height: 22; radius: 11
-                                color: ui.pop === "priv" ? pal.hover : (privMouse.containsMouse ? pal.hover : "transparent")
-                            }
-                            Item {
-                                anchors.centerIn: parent
-                                width: 14; height: 14
+                                spacing: 3
                                 Rectangle {
-                                    anchors.centerIn: parent
-                                    width: 14; height: 14; radius: 7
-                                    color: privBtn.active ? Qt.rgba(0.188, 0.820, 0.345, 0.22) : Qt.rgba(1.0, 0.624, 0.039, 0.22)
+                                    visible: privBtn.active || root.recording
+                                    width: visible ? 7 : 0; height: 7; radius: 3.5
+                                    color: "#30D158"
                                 }
                                 Rectangle {
-                                    anchors.centerIn: parent
-                                    width: 8; height: 8; radius: 4
-                                    color: privBtn.active ? "#30D158" : "#FF9F0A"
-                                    border.width: 0.5
-                                    border.color: Qt.rgba(0, 0, 0, 0.28)
+                                    visible: root.privacyBlocked.length > 0
+                                    width: visible ? 7 : 0; height: 7; radius: 3.5
+                                    color: "#FF9F0A"
                                 }
                             }
                             MouseArea {
                                 id: privMouse
                                 anchors.fill: parent
-                                hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: ui.openPop("priv", privBtn.mapToItem(ui, 0, 0).x + privBtn.width / 2)
                             }
@@ -7474,7 +7538,7 @@ Scope {
                 Item {
                     id: batPop
                     z: 10
-                    width: 312
+                    width: 264
                     height: batCol.height + 24
                     x: Math.max(6, Math.min(ui.width - width * root.barPopupScale - 8, ui.anchorFor("bat") + 14 - width / 2))
                     y: root.barHeight + 6
@@ -7508,124 +7572,70 @@ Scope {
                         id: batCol
                         x: 12; y: 12
                         width: parent.width - 24
-                        spacing: 6
+                        spacing: 10
 
-                        // header: title + live percent
+                        // minimal, macOS-style: charge level + state
                         Item {
-                            width: parent.width; height: 32
-                            Text {
-                                x: 6; anchors.verticalCenter: parent.verticalCenter
-                                text: "Battery"
-                                color: pal.fg
-                                font.family: pal.fam; font.pixelSize: 15; font.weight: Font.DemiBold
-                            }
-                            Text {
-                                anchors.right: parent.right; anchors.rightMargin: 4
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: root.batPct + "%"
-                                color: root.batPct <= 15 && !root.charging ? "#FF453A" : pal.fg
-                                font.family: pal.fam; font.pixelSize: 15; font.weight: Font.DemiBold
-                            }
-                        }
-                        Rectangle { width: parent.width; height: 1; color: pal.sep }
-
-                        Text {
-                            leftPadding: 6
-                            width: parent.width
-                            text: root.batLine
-                            color: pal.fg2
-                            font.family: pal.fam; font.pixelSize: 12
-                        }
-
-                        // ── power mode: Performance / Balanced / Power Save ──
-                        // backed by auto-cpufreq: performance & power save are forced governs,
-                        // balanced runs `--force reset` so the daemon decides by power state.
-                        Text {
-                            leftPadding: 6; topPadding: 4
-                            text: "Power Mode"
-                            color: pal.fg2
-                            font.family: pal.fam; font.pixelSize: 11; font.weight: Font.DemiBold
-                        }
-                        Rectangle {
-                            width: parent.width; height: 34
-                            radius: 9
-                            color: root.darkMode ? "#2C2C2E" : "#EEEEF0"
-                            border.width: 1
-                            border.color: pal.sep
+                            width: parent.width; height: 44
                             Row {
-                                id: segRow
-                                anchors.fill: parent
-                                anchors.margins: 3
-                                spacing: 2
-                                Repeater {
-                                    model: root.cpufreqModes
-                                    delegate: Item {
-                                        id: seg
-                                        required property var modelData
-                                        width: (parent.width - 4) / 3
-                                        height: parent.height
-                                        readonly property bool active: root.powerMode === modelData.id
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 11
+                                Item {
+                                    width: 36; height: 20
+                                    Rectangle {
+                                        width: 31; height: 17; radius: 4.5
+                                        color: "transparent"
+                                        border.width: 1.2; border.color: pal.fg2
                                         Rectangle {
-                                            anchors.fill: parent
-                                            radius: 7
-                                            color: seg.active ? root.accent : (segMa.containsMouse ? seg.active ? root.accent : pal.hover : "transparent")
+                                            x: 2; y: 2
+                                            width: Math.max(2, (parent.width - 4) * Math.min(1, root.batPct / 100))
+                                            height: parent.height - 4; radius: 2.5
+                                            color: root.charging ? "#30D158" : (root.batPct <= 15 ? "#FF453A" : pal.fg)
                                         }
-                                        Text {
-                                            anchors.centerIn: parent
-                                            text: root.cpufreqBusy && seg.active ? "…" : seg.modelData.label
-                                            color: seg.active ? "#fff" : (segMa.containsMouse ? pal.fg : pal.fg2)
-                                            font.family: pal.fam; font.pixelSize: 12; font.weight: seg.active ? Font.DemiBold : Font.Normal
-                                        }
-                                        MouseArea {
-                                            id: segMa
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            enabled: !root.cpufreqBusy
-                                            onClicked: root.setCpufreqMode(seg.modelData.id)
-                                        }
+                                    }
+                                    Rectangle { x: 33; y: 6; width: 3; height: 8; radius: 1.5; color: pal.fg2 }
+                                }
+                                Column {
+                                    spacing: 1
+                                    Text {
+                                        text: root.hasBattery ? root.batPct + "%" : "No battery"
+                                        color: root.batPct <= 15 && !root.charging ? "#FF453A" : pal.fg
+                                        font.family: pal.fam; font.pixelSize: 20; font.weight: Font.DemiBold
+                                    }
+                                    Text {
+                                        text: root.hasBattery ? root.batLine : "No battery detected"
+                                        color: pal.fg2
+                                        font.family: pal.fam; font.pixelSize: 12
                                     }
                                 }
                             }
                         }
-                        Text {
-                            visible: root.cpuGov !== ""
-                            leftPadding: 6
-                            width: parent.width
-                            // auto-cpufreq's own words for what is currently on the CPU
-                            text: root.powerMode === "balanced"
-                                  ? "Balanced (auto · daemon decides)"
-                                  : root.powerMode.charAt(0).toUpperCase() + root.powerMode.slice(1) + " (forced · " + root.cpuGov + ")"
-                            color: pal.fg2
-                            font.family: pal.fam; font.pixelSize: 11
-                        }
 
-                        // ── turbo boost ──
                         Rectangle { width: parent.width; height: 1; color: pal.sep }
-                        Row {
-                            width: parent.width; spacing: 6
-                            Column {
-                                width: parent.width - 52 - 20
-                                spacing: 1
+
+                        // everything verbose (health, cycles, power modes, turbo) lives in System Settings → Battery
+                        Rectangle {
+                            width: parent.width; height: 32; radius: 9
+                            color: batSetMa.containsMouse ? pal.hover : "transparent"
+                            Row {
+                                anchors.left: parent.left; anchors.leftMargin: 8
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 7
+                                Glyph { anchors.verticalCenter: parent.verticalCenter; width: 14; height: 14; kind: "gear"; color: pal.fg2 }
                                 Text {
-                                    x: 6
-                                    text: "Turbo Boost"
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: "Battery Settings\u2026"
                                     color: pal.fg
-                                    font.family: pal.fam; font.pixelSize: 12
-                                }
-                                Text {
-                                    x: 6; width: parent.width - 12
-                                    wrapMode: Text.WordWrap
-                                    text: "on = always boost clocks · off = auto (daemon decides)"
-                                    color: pal.fg2
-                                    font.family: pal.fam; font.pixelSize: 10
+                                    font.family: pal.fam; font.pixelSize: 13
                                 }
                             }
-                            PSwitch {
-                                anchors.verticalCenter: parent.verticalCenter
-                                x: parent.width - width - 6
-                                t: pal
-                                checked: root.turbo
-                                onToggled: v => { root.setCpufreqTurbo(v); root.turbo = v; }
+                            Glyph { anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; width: 12; height: 12; kind: "chevR"; color: pal.fg2 }
+                            MouseArea {
+                                id: batSetMa
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: { ui.pop = ""; root.openSettings("battery"); }
                             }
                         }
                     }
@@ -7684,20 +7694,36 @@ Scope {
 
                             // header
                             Item {
-                                width: parent.width; height: 26
-                                Text {
+                                width: parent.width; height: 30
+                                Row {
                                     anchors.verticalCenter: parent.verticalCenter
-                                    text: "Privacy"
-                                    color: pal.fg
-                                    font.family: pal.fam; font.pixelSize: 17; font.weight: Font.DemiBold
+                                    spacing: 7
+                                    Rectangle {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 8; height: 8; radius: 4
+                                        color: root.privacyCamMic ? "#30D158" : (root.privacyBlocked.length > 0 ? "#FF9F0A" : pal.fg3)
+                                    }
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: "Privacy"
+                                        color: pal.fg
+                                        font.family: pal.fam; font.pixelSize: 17; font.weight: Font.DemiBold
+                                    }
                                 }
-                                Text {
+                                Rectangle {
                                     anchors.right: parent.right; anchors.rightMargin: 2
                                     anchors.verticalCenter: parent.verticalCenter
-                                    text: root.privacyCamMic ? (root.privacyEntries.length + (root.privacyEntries.length === 1 ? " app active" : " apps active"))
-                                          : (root.privacyBlocked.length > 0 ? root.privacyBlocked.length + " blocked" : "Nothing active")
-                                    color: root.privacyCamMic ? "#30D158" : pal.fg2
-                                    font.family: pal.fam; font.pixelSize: 12
+                                    width: privStatusText.implicitWidth + 18; height: 22; radius: 11
+                                    color: pal.tile
+                                    border.width: 1; border.color: pal.tileBorder
+                                    Text {
+                                        id: privStatusText
+                                        anchors.centerIn: parent
+                                        text: root.privacyCamMic ? (root.privacyEntries.length + " active")
+                                              : (root.privacyBlocked.length > 0 ? root.privacyBlocked.length + " blocked" : "Nothing active")
+                                        color: root.privacyCamMic ? "#30D158" : (root.privacyBlocked.length > 0 ? "#FF9F0A" : pal.fg2)
+                                        font.family: pal.fam; font.pixelSize: 11; font.weight: Font.DemiBold
+                                    }
                                 }
                             }
 
@@ -7711,11 +7737,20 @@ Scope {
                                 color: pal.fg2
                                 font.family: pal.fam; font.pixelSize: 12
                             }
+                            Text {
+                                visible: root.privacyEntries.length > 0
+                                width: parent.width
+                                topPadding: 2
+                                text: "Active now"
+                                color: pal.fg2
+                                font.family: pal.fam; font.pixelSize: 11; font.weight: Font.DemiBold
+                            }
                             Repeater {
                                 model: root.privacyEntries
                                 delegate: Rectangle {
                                     id: pRow
                                     required property var modelData
+                                    readonly property string elapsed: root.privacyElapsed(pRow.modelData.key)
                                     width: privCol.width
                                     height: 56
                                     radius: 16
@@ -7741,7 +7776,8 @@ Scope {
                                         }
                                         Text {
                                             width: parent.width; elide: Text.ElideRight
-                                            text: pRow.modelData.label + (pRow.modelData.pid > 0 ? " \u00b7 PID " + pRow.modelData.pid : "")
+                                            text: pRow.modelData.label + (pRow.elapsed !== "" ? " \u00b7 " + pRow.elapsed : "")
+                                                + (pRow.modelData.pid > 0 ? " \u00b7 PID " + pRow.modelData.pid : "")
                                                 + (pRow.modelData.direct ? " \u00b7 direct device" : "")
                                             color: pal.fg2
                                             font.family: pal.fam; font.pixelSize: 11
@@ -7751,18 +7787,16 @@ Scope {
                                         anchors.right: parent.right; anchors.rightMargin: 10
                                         anchors.verticalCenter: parent.verticalCenter
                                         width: 70; height: 26; radius: 13
-                                        color: revokeMa.containsMouse ? "#FF453A" : Qt.rgba(1.0, 0.271, 0.227, 0.16)
+                                        color: Qt.rgba(1.0, 0.271, 0.227, 0.16)
                                         border.width: 1; border.color: Qt.rgba(1.0, 0.271, 0.227, 0.35)
                                         Text {
                                             anchors.centerIn: parent
                                             text: "Revoke"
-                                            color: revokeMa.containsMouse ? "white" : "#FF453A"
+                                            color: "#FF453A"
                                             font.family: pal.fam; font.pixelSize: 11; font.weight: Font.DemiBold
                                         }
                                         MouseArea {
-                                            id: revokeMa
                                             anchors.fill: parent
-                                            hoverEnabled: true
                                             cursorShape: Qt.PointingHandCursor
                                             onClicked: root.privacyRevoke(pRow.modelData.kind, pRow.modelData.app, pRow.modelData.nodeIds)
                                         }
@@ -7793,7 +7827,7 @@ Scope {
                                     anchors.right: parent.right; anchors.rightMargin: 10
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: 68; height: 26; radius: 13
-                                    color: micMuteMa.containsMouse ? Qt.rgba(1.0, 0.624, 0.039, 0.32) : Qt.rgba(1.0, 0.624, 0.039, 0.16)
+                                    color: Qt.rgba(1.0, 0.624, 0.039, 0.16)
                                     border.width: 1; border.color: Qt.rgba(1.0, 0.624, 0.039, 0.32)
                                     Text {
                                         anchors.centerIn: parent
@@ -7802,9 +7836,7 @@ Scope {
                                         font.family: pal.fam; font.pixelSize: 11; font.weight: Font.DemiBold
                                     }
                                     MouseArea {
-                                        id: micMuteMa
                                         anchors.fill: parent
-                                        hoverEnabled: true
                                         cursorShape: Qt.PointingHandCursor
                                         onClicked: root.toggleMicMute()
                                     }
@@ -7812,13 +7844,36 @@ Scope {
                             }
 
                             // revoked apps (stay blocked until allowed again)
-                            Text {
+                            Item {
                                 visible: root.privacyBlocked.length > 0
-                                width: parent.width
-                                topPadding: 4
-                                text: "Blocked"
-                                color: pal.fg2
-                                font.family: pal.fam; font.pixelSize: 11; font.weight: Font.DemiBold
+                                width: parent.width; height: 22
+                                Text {
+                                    anchors.left: parent.left; anchors.leftMargin: 2
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: "Blocked"
+                                    color: pal.fg2
+                                    font.family: pal.fam; font.pixelSize: 11; font.weight: Font.DemiBold
+                                }
+                                Rectangle {
+                                    visible: root.privacyBlocked.length > 1
+                                    anchors.right: parent.right; anchors.rightMargin: 2
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: allowAllText.implicitWidth + 16; height: 22; radius: 11
+                                    color: Qt.rgba(0.188, 0.820, 0.345, 0.14)
+                                    border.width: 1; border.color: Qt.rgba(0.188, 0.820, 0.345, 0.32)
+                                    Text {
+                                        id: allowAllText
+                                        anchors.centerIn: parent
+                                        text: "Allow all"
+                                        color: "#30D158"
+                                        font.family: pal.fam; font.pixelSize: 10; font.weight: Font.DemiBold
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.privacyAllowAll()
+                                    }
+                                }
                             }
                             Repeater {
                                 model: root.privacyBlocked
@@ -7858,7 +7913,7 @@ Scope {
                                         anchors.right: parent.right; anchors.rightMargin: 10
                                         anchors.verticalCenter: parent.verticalCenter
                                         width: 62; height: 26; radius: 13
-                                        color: allowMa.containsMouse ? Qt.rgba(0.188, 0.820, 0.345, 0.30) : Qt.rgba(0.188, 0.820, 0.345, 0.14)
+                                        color: Qt.rgba(0.188, 0.820, 0.345, 0.14)
                                         border.width: 1; border.color: Qt.rgba(0.188, 0.820, 0.345, 0.32)
                                         Text {
                                             anchors.centerIn: parent
@@ -7867,9 +7922,7 @@ Scope {
                                             font.family: pal.fam; font.pixelSize: 11; font.weight: Font.DemiBold
                                         }
                                         MouseArea {
-                                            id: allowMa
                                             anchors.fill: parent
-                                            hoverEnabled: true
                                             cursorShape: Qt.PointingHandCursor
                                             onClicked: root.privacyAllow(bRow.modelData.key)
                                         }
@@ -8085,6 +8138,7 @@ Scope {
                         switch (id) {
                         case "wifi": return cWifi;
                         case "bluetooth": return cBt;
+                        case "battery": return cBattery;
                         case "airplane": return cAirplane;
                         case "focus": return cFocus;
                         case "reminders": return cReminders;
@@ -8139,6 +8193,51 @@ Scope {
                                 t: pal; gx: ccg; anchors.centerIn: parent
                                 kind: "bluetooth"; on: root.btOn
                                 onClicked: root.toggleBt()
+                            }
+                        }
+                    }
+                    Component {
+                        id: cBattery
+                        CCTile {
+                            t: pal; gx: ccg
+                            Item {
+                                x: 12; anchors.verticalCenter: parent.verticalCenter
+                                width: 34; height: 34
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: 27; height: 14; radius: 4
+                                    color: "transparent"; border.width: 1.2; border.color: pal.fg2
+                                    Rectangle {
+                                        x: 2; y: 2
+                                        width: Math.max(2, (parent.width - 4) * Math.min(1, root.batPct / 100))
+                                        height: parent.height - 4; radius: 2.5
+                                        color: root.charging ? "#30D158" : (root.batPct <= 15 ? "#FF453A" : pal.fg)
+                                    }
+                                }
+                                Rectangle {
+                                    x: 29; y: 10; width: 3; height: 6; radius: 1.5; color: pal.fg2
+                                }
+                            }
+                            Column {
+                                x: 62; anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width - 62 - 24
+                                spacing: 1
+                                Text { text: "Battery"; color: pal.fg; font.family: pal.fam; font.pixelSize: 13; font.weight: Font.DemiBold }
+                                Text {
+                                    width: parent.width; elide: Text.ElideRight
+                                    text: !root.hasBattery ? "No battery"
+                                          : root.bat.state === UPowerDeviceState.FullyCharged ? root.batPct + "% \u00b7 Fully Charged"
+                                          : root.bat.state === UPowerDeviceState.Charging ? root.batPct + "% \u00b7 Charging"
+                                          : root.bat.state === UPowerDeviceState.Discharging ? root.batPct + "% \u00b7 " + root.batLine
+                                          : root.batPct + "% \u00b7 Plugged in"
+                                    color: root.hasBattery && root.batPct <= 15 && !root.charging ? "#FF453A" : pal.fg2
+                                    font.family: pal.fam; font.pixelSize: 12
+                                }
+                            }
+                            Glyph { x: parent.width - 22; anchors.verticalCenter: parent.verticalCenter; width: 12; height: 12; kind: "chevR"; color: pal.fg2 }
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: { root.cpufreqProbe(); root.refreshBatteryExtras(); ui.openPop("bat", ui.width); }
                             }
                         }
                     }
@@ -8424,36 +8523,59 @@ Scope {
                             id: ccPriv
                             visible: (root.privacyAny || root.privacyBlocked.length > 0) && root.barWidgetEnabled("privacy")
                             width: parent.width
-                            height: visible ? root.privacyRows.length * 46 + 14 : 0
+                            height: visible ? 36 + root.privacyRows.length * 46 + 4 : 0
                             CCTile { anchors.fill: parent; t: pal; gx: ccg; radius: 22 }
+                            Item {
+                                id: ccPrivHead
+                                x: 14; y: 9
+                                width: parent.width - 28; height: 20
+                                Row {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 6
+                                    Rectangle {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 7; height: 7; radius: 3.5
+                                        color: root.privacyCamMic ? "#30D158" : (root.privacyBlocked.length > 0 ? "#FF9F0A" : "#BF5AF2")
+                                    }
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: "Privacy"
+                                        color: pal.fg
+                                        font.family: pal.fam; font.pixelSize: 12; font.weight: Font.DemiBold
+                                    }
+                                }
+                            }
                             Column {
-                                x: 8; y: 7
+                                x: 8; y: 36
                                 width: parent.width - 16
                                 Repeater {
                                     model: root.privacyRows
                                     delegate: Item {
                                         id: pr
                                         required property var modelData
+                                        readonly property bool canToggle: modelData.k === "mic" || modelData.k === "cam"
+                                        readonly property bool denied: !!modelData.revoked
                                         width: parent.width; height: 46
+                                        // the device icon itself is the toggle: green when allowed, orange with a slash when denied
                                         Rectangle {
-                                            id: prIcon
                                             x: 4
                                             anchors.verticalCenter: parent.verticalCenter
                                             width: 30; height: 30; radius: 15
-                                            color: pr.modelData.c
-                                            readonly property bool canRevoke: pr.modelData.k === "mic" || pr.modelData.k === "cam"
-                                            scale: (prIconMa.containsMouse && canRevoke) ? 1.1 : 1
-                                            Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
-                                            Glyph { anchors.centerIn: parent; width: 15; height: 15; kind: pr.modelData.glyph; flag: !!pr.modelData.flag; color: "white" }
+                                            color: pr.canToggle ? (pr.denied ? "#FF9F0A" : "#30D158") : "#BF5AF2"
+                                            Glyph {
+                                                anchors.centerIn: parent
+                                                width: 15; height: 15
+                                                kind: pr.modelData.glyph
+                                                flag: pr.canToggle ? pr.denied : false
+                                                color: "white"
+                                            }
                                             MouseArea {
-                                                id: prIconMa
                                                 anchors.fill: parent
-                                                enabled: prIcon.canRevoke
-                                                hoverEnabled: prIcon.canRevoke
-                                                cursorShape: prIcon.canRevoke ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                                enabled: pr.canToggle
+                                                cursorShape: pr.canToggle ? Qt.PointingHandCursor : Qt.ArrowCursor
                                                 onClicked: {
-                                                    if (!prIcon.canRevoke) return;
-                                                    if (pr.modelData.revoked) root.privacyAllowKind(pr.modelData.k);
+                                                    if (!pr.canToggle) return;
+                                                    if (pr.denied) root.privacyAllowKind(pr.modelData.k);
                                                     else root.privacyRevokeAll(pr.modelData.k);
                                                 }
                                             }
@@ -8461,7 +8583,7 @@ Scope {
                                         Column {
                                             x: 44
                                             anchors.verticalCenter: parent.verticalCenter
-                                            width: parent.width - 44 - (pr.modelData.k === "rec" ? 70 : 6)
+                                            width: parent.width - 44 - (pr.modelData.k === "rec" ? 64 : 6)
                                             spacing: 1
                                             Text { width: parent.width; elide: Text.ElideRight; text: pr.modelData.title; color: pal.fg; font.family: pal.fam; font.pixelSize: 13; font.weight: Font.DemiBold }
                                             Text { width: parent.width; elide: Text.ElideRight; text: pr.modelData.sub; color: pal.fg2; font.family: pal.fam; font.pixelSize: 11 }
