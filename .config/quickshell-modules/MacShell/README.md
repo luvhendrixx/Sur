@@ -18,6 +18,9 @@ Best Icon Pack for the shell is here : https://github.com/Scrimas/MacOS-Like
 | `shell.qml` | Entry point. Shared hub: window geometry, wallpaper lookup, capture gating. |
 | `MacBar.qml` | Menu bar, Control Center, Spotlight, notifications, switcher, screenshots, wallpaper picker. |
 | `MacDock.qml` | Dock, window previews, and the Settings window. |
+| `WifiPasswordWindow.qml` | Centered macOS-style Wi-Fi password prompt; hands the passphrase to MacBar's NetworkManager handler. |
+| `WifiSettingsWindow.qml` | Centered macOS-style Wi-Fi manager: saved/nearby networks, connect/disconnect, auto-join, forget. |
+| `BluetoothSettingsWindow.qml` | Centered macOS-style Bluetooth manager: paired/nearby devices, connect/disconnect, pair, forget, scan. |
 | `liquidglass.frag` | Liquid Glass fragment shader (compiled to `.qsb` on first run). |
 | `EmojiData.js` | Emoji fallback data for Spotlight (from [gemoji](https://github.com/github/gemoji), MIT). |
 | `assets/Sur.png` | Avatar shown in Settings → About. |
@@ -148,6 +151,7 @@ built-in picker (Ctrl+Alt+W; it remembers the path), or set `"wallpaperPath": "/
 | Path | Content |
 |---|---|
 | `~/.config/macbar/settings.json` | Menu bar settings |
+| `~/.local/state/macbar/logs/` | Sanitised event logs: `wifi.log`, `bluetooth.log` (plus `wifi-test.log` from the test harness). Wi-Fi passphrases and their lengths are never logged. |
 | `~/.config/macdock/settings.json`, `pinned.json` | Dock settings and pinned apps |
 | `~/.config/macdock/liquidglass.frag.qsb` | Compiled shader cache |
 | `~/.cache/macbar/` | Clipboard history helper files (images, timestamps) |

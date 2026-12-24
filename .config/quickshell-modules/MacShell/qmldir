@@ -15,3 +15,6 @@ MarqueeText 1.0 MarqueeText.qml
 WGlyph 1.0 WGlyph.qml
 Dissolve 1.0 Dissolve.qml
 KeybindsWindow 1.0 KeybindsWindow.qml
+WifiSettingsWindow 1.0 WifiSettingsWindow.qml
+WifiPasswordWindow 1.0 WifiPasswordWindow.qml
+BluetoothSettingsWindow 1.0 BluetoothSettingsWindow.qml
