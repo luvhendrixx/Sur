@@ -27,6 +27,10 @@
 //   rfkill (Airplane mode), dunstctl / makoctl / swaync-client (Focus). Missing tools just do nothing.
 //
 // Wi-Fi: click the Wi-Fi icon in the bar (or the Wi-Fi tile in Control Center) for a list of nearby networks (nmcli).
+// Secured networks without a saved profile open a centered macOS-style password prompt; the passphrase goes to
+// NetworkManager over stdin (nmcli --ask), never through argv or a shell command line.
+// "Wi-Fi Settings…" opens the built-in Wi-Fi manager (WifiSettingsWindow): connect, disconnect, forget and auto-join
+// saved profiles and join nearby networks. All nmcli calls use argv arrays; nothing is interpolated into a shell.
 //
 // Notifications: the bar is also a notification daemon (org.freedesktop.Notifications). Stop dunst / mako / swaync first,
 // e.g. `systemctl --user disable --now dunst`, otherwise only one of them can own the D-Bus name. Popups appear top right in
@@ -279,9 +283,19 @@ Scope {
 
     readonly property string configDir: Quickshell.env("HOME") + "/.config/macbar"
     readonly property string dockConfigDir: Quickshell.env("HOME") + "/.config/macdock"
+    readonly property string logDir: Quickshell.env("HOME") + "/.local/state/macbar/logs"
     readonly property int popRoom: 620
 
     function sh(cmd) { Quickshell.execDetached(["sh", "-c", cmd]); }
+    // Append a sanitised line to ~/.local/state/macbar/logs/<scope>.log and echo it to the Quickshell log.
+    // Callers must never pass secrets (Wi-Fi passphrases, passphrase lengths, pairing codes) here.
+    function logEvent(scope, msg) {
+        var line = Qt.formatDateTime(new Date(), "yyyy-MM-dd HH:mm:ss") + " [" + scope + "] " + msg;
+        console.log("[" + scope + "]", msg);
+        Quickshell.execDetached(["sh", "-c",
+            "umask 077; d=\"$1\"; mkdir -p \"$d\" && printf '%s\\n' \"$2\" >> \"$d/$3.log\"",
+            "macbar-log", root.logDir, line, scope]);
+    }
     // Log out of Hyprland. 0.55+ (Lua) takes a Lua expression; UWSM sessions are stopped through uwsm so the session ends cleanly.
     // `uwsm check is-active` is NOT a reliable gate: it is true whenever graphical-session.target is up,
     // even when uwsm never started this compositor — and a bare `uwsm stop` then *succeeds* with
@@ -466,6 +480,10 @@ Scope {
                 ctx.beginPath(); ctx.arc(9, 9.8, 5.9, PI, 0, false); ctx.stroke();
                 rrect(2.5, 9.4, 3.3, 5.8, 1.5); ctx.fill();
                 rrect(12.2, 9.4, 3.3, 5.8, 1.5); ctx.fill();
+            } else if (k === "phone") {
+                rrect(5.1, 1.8, 7.8, 14.4, 2); ctx.stroke();
+                line(7.5, 4.2, 10.5, 4.2);
+                line(7.6, 13.7, 10.4, 13.7);
             } else if (k === "easyeffects") {
                 // Easy Effects' tray glyph: three sliders (matches its symbolic
                 // icon, drawn in the bar's monochrome Mac style).
@@ -1257,6 +1275,71 @@ Scope {
         fam: root.fontFamily
     }
 
+    // ═════════════ Wi-Fi settings manager (centered macOS-style sheet) ═════════════
+    WifiSettingsWindow {
+        id: wifiSetWin
+        showing: root.wifiSettingsOpen
+        blocked: root.wifiAuthSsid !== ""
+        darkMode: root.darkMode
+        accentColor: root.accent
+        fam: root.fontFamily
+        radioOn: root.wifiOn
+        activeSsid: root.wifiSsid
+        activeSignal: root.wifiSignal
+        profiles: root.wifiProfiles
+        networks: root.wifiNets
+        scanning: root.wifiScanning
+        busy: root.wifiSettingsBusy
+        joiningSsid: root.wifiBusy
+        errorText: root.wifiSettingsError
+        onCloseRequested: root.closeWifiSettings()
+        onRefreshRequested: root.refreshWifiSettings()
+        onRadioRequested: enabled => root.wifiSettingsRadio(enabled)
+        onConnectProfileRequested: uuid => root.wifiSettingsConnect(uuid)
+        onDisconnectProfileRequested: uuid => root.wifiSettingsDisconnect(uuid)
+        onForgetProfileRequested: uuid => root.wifiSettingsForget(uuid)
+        onAutoconnectRequested: (uuid, enabled) => root.wifiSettingsAutoconnect(uuid, enabled)
+        onJoinRequested: (ssid, secure) => root.wifiSettingsJoin(ssid, secure)
+    }
+
+    // ═════════════ Wi-Fi password prompt (centered macOS-style sheet) ═════════════
+    WifiPasswordWindow {
+        id: wifiPwWin
+        showing: root.wifiAuthSsid !== ""
+        ssid: root.wifiAuthSsid
+        busy: root.wifiAuthBusy
+        errorText: root.wifiAuthError
+        darkMode: root.darkMode
+        accentColor: root.accent
+        fam: root.fontFamily
+        onSubmitted: pw => root.wifiAuthSubmit(pw)
+        onCancelled: root.wifiAuthCancel()
+    }
+
+    // ═════════════ Bluetooth settings manager (centered macOS-style sheet) ═════════════
+    BluetoothSettingsWindow {
+        id: btSetWin
+        showing: root.btSettingsOpen
+        darkMode: root.darkMode
+        accentColor: root.accent
+        fam: root.fontFamily
+        radioOn: root.btOn
+        connectedCount: root.btConnected
+        devices: root.btDevices
+        scanning: root.btScanning || root.btDiscovering
+        busyAddress: root.btBusy
+        busyAction: root.btBusyAction
+        errorText: root.btError
+        onCloseRequested: root.closeBtSettings()
+        onRefreshRequested: { root.refreshBt(); root.scanBt(); }
+        onScanRequested: { root.btError = ""; root.startBtScan(); }
+        onRadioRequested: enabled => root.setBtPower(enabled)
+        onConnectRequested: address => root.connectBt(address)
+        onDisconnectRequested: address => root.disconnectBt(address)
+        onPairRequested: address => root.pairBt(address)
+        onForgetRequested: address => root.forgetBt(address)
+    }
+
     // ═════════════ STATE & DATA SOURCES ═════════════
     SystemClock { id: clock; precision: root.showSeconds ? SystemClock.Seconds : SystemClock.Minutes }
 
@@ -1568,11 +1651,95 @@ Scope {
         settleTimer.restart();
     }
 
-    // wifi network list (feeds the Wi-Fi popover)
-    property var wifiNets: []                  // [{ ssid, signal, secure, inUse, saved }]
+    // wifi network list (feeds the Wi-Fi popover and the settings window)
+    property var wifiNets: []                  // [{ ssid, signal, secure, inUse, saved, savedUuid }]
+    property var wifiProfiles: []              // [{ uuid, name, ssid, autoconnect, active, device }]
     property bool wifiScanning: false
     property string wifiBusy: ""               // ssid currently being joined
     property string wifiError: ""
+    // Wi-Fi settings manager (centered WifiSettingsWindow; all actions go through nmcli argv)
+    property bool wifiSettingsOpen: false
+    property string wifiSettingsBusy: ""       // radio | up:<uuid> | down:<uuid> | delete:<uuid> | auto:<uuid>
+    property string wifiSettingsError: ""
+    property string _wifiSettingsErr: ""
+    function openWifiSettings() {
+        wifiSettingsError = "";
+        if (!wifiSettingsProc.running) wifiSettingsBusy = "";
+        wifiSettingsOpen = true;
+        refreshWifiSettings();
+        refreshConnections();
+    }
+    function closeWifiSettings() {
+        wifiSettingsOpen = false;
+        wifiSettingsError = "";
+        if (!wifiSettingsProc.running) wifiSettingsBusy = "";
+    }
+    function refreshWifiSettings() {
+        scanWifi();
+        refreshWifi();
+    }
+    function runWifiSettingsAction(key, cmd) {
+        if (wifiSettingsProc.running || wifiConnProc.running) return false;
+        wifiSettingsError = "";
+        _wifiSettingsErr = "";
+        wifiSettingsBusy = key;
+        wifiSettingsProc.command = cmd;
+        wifiSettingsProc.running = true;
+        return true;
+    }
+    function wifiSettingsRadio(enabled) {
+        if (wifiOn === enabled) return;
+        runWifiSettingsAction("radio", ["nmcli", "radio", "wifi", enabled ? "on" : "off"]);
+    }
+    function wifiSettingsConnect(uuid) {
+        if (!uuid) return;
+        runWifiSettingsAction("up:" + uuid, ["nmcli", "--wait", "25", "connection", "up", "uuid", uuid]);
+    }
+    function wifiSettingsDisconnect(uuid) {
+        if (!uuid) return;
+        runWifiSettingsAction("down:" + uuid, ["nmcli", "--wait", "25", "connection", "down", "uuid", uuid]);
+    }
+    function wifiSettingsForget(uuid) {
+        if (!uuid) return;
+        runWifiSettingsAction("delete:" + uuid, ["nmcli", "connection", "delete", "uuid", uuid]);
+    }
+    function wifiSettingsAutoconnect(uuid, enabled) {
+        if (!uuid) return;
+        runWifiSettingsAction("auto:" + uuid,
+            ["nmcli", "connection", "modify", "uuid", uuid, "connection.autoconnect", enabled ? "yes" : "no"]);
+    }
+    function wifiSettingsJoin(ssid, secure) {
+        if (ssid === "" || wifiSettingsProc.running || wifiConnProc.running) return;
+        if (secure) { wifiAskPassword(ssid); return; }
+        connectWifi(ssid, "");
+    }
+    // password prompt (centered WifiPasswordWindow; the network handler owns the rest)
+    property string wifiAuthSsid: ""
+    property bool wifiAuthBusy: false
+    property string wifiAuthError: ""
+    property string _wifiPendingSecret: ""
+    function wifiAskPassword(ssid) {
+        wifiAuthError = "";
+        wifiAuthBusy = false;
+        wifiAuthSsid = ssid;
+        root.logEvent("wifi", "password prompt opened for \"" + ssid + "\"");
+    }
+    function wifiAuthSubmit(pw) {
+        if (wifiAuthSsid === "" || wifiAuthBusy || wifiConnProc.running) return;
+        if (!pw || pw === "") return;
+        wifiAuthBusy = true;
+        wifiAuthError = "";
+        wifiError = "";
+        // Never log the passphrase or its length.
+        root.logEvent("wifi", "password submitted for \"" + wifiAuthSsid + "\" (hidden)");
+        connectWifi(wifiAuthSsid, pw);
+    }
+    function wifiAuthCancel() {
+        if (wifiAuthBusy) return;
+        root.logEvent("wifi", "password prompt cancelled for \"" + wifiAuthSsid + "\"");
+        wifiAuthSsid = "";
+        wifiAuthError = "";
+    }
     function sigLevel(s) { return s > 66 ? 3 : (s > 33 ? 2 : 1); }
     // split an `nmcli -t` line on unescaped colons (and unescape \: and \\)
     function splitNm(line) {
@@ -1587,7 +1754,18 @@ Scope {
         return out;
     }
     function nmErr(t) {
-        var s = (t || "").trim().split("\n")[0].replace(/^Error:\s*/, "");
+        var lines = (t || "").trim().split("\n"), s = "";
+        for (var i = 0; i < lines.length; i++) {
+            var raw = lines[i].trim();
+            if (raw === "") continue;
+            // ignore nmcli's interactive prompt lines when --ask is used
+            if (/^password\b.*:\s*$/i.test(raw)) continue;
+            if (/^error:/i.test(raw) || /secrets were required|no secrets|password|no network|not found|failed/i.test(raw)) {
+                s = raw.replace(/^Error:\s*/, "");
+                break;
+            }
+            if (s === "") s = raw.replace(/^Error:\s*/, "");
+        }
         if (/secrets were required|no secrets|password/i.test(s)) return "Incorrect password.";
         if (/no network with ssid|not found/i.test(s)) return "Network not found.";
         return s !== "" ? s : "Couldn't join the network.";
@@ -1601,21 +1779,61 @@ Scope {
         id: wifiListProc
         command: ["sh", "-c",
             "nmcli dev wifi rescan >/dev/null 2>&1; "
-            + "nmcli -t -f NAME,TYPE connection show 2>/dev/null | sed -n 's/:802-11-wireless$//p' | sed 's/^/S:/'; "
+            + "nmcli -t -f UUID,TYPE,DEVICE connection show 2>/dev/null | sed 's/^/A:/'; "
+            + "nmcli -t -f UUID,TYPE connection show 2>/dev/null | while IFS=: read -r uuid type; do "
+            + "[ \"$type\" = \"802-11-wireless\" ] || continue; "
+            + "printf 'P:\\n'; "
+            + "nmcli -t -f connection.uuid,connection.id,connection.autoconnect,802-11-wireless.ssid connection show uuid \"$uuid\" 2>/dev/null | sed 's/^/F:/'; "
+            + "done; "
             + "nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY dev wifi list --rescan no 2>/dev/null | sed 's/^/N:/'"]
         stdout: StdioCollector {
             onStreamFinished: {
-                var lines = text.split("\n"), saved = {}, best = {}, i, f;
+                var lines = text.split("\n"), active = {}, saved = {}, profiles = [], cur = null, best = {}, i, f;
                 for (i = 0; i < lines.length; i++) {
-                    if (lines[i].indexOf("S:") === 0) saved[root.splitNm(lines[i].substring(2))[0]] = true;
+                    var line = lines[i];
+                    if (line.indexOf("A:") === 0) {
+                        f = root.splitNm(line.substring(2));
+                        if (f.length >= 3 && f[1] === "802-11-wireless" && f[2] !== "" && f[2] !== "--")
+                            active[f[0]] = f[2];
+                    } else if (line.indexOf("P:") === 0) {
+                        cur = { uuid: "", name: "", ssid: "", autoconnect: false, active: false, device: "" };
+                        profiles.push(cur);
+                    } else if (line.indexOf("F:") === 0 && cur) {
+                        f = root.splitNm(line.substring(2));
+                        if (f.length >= 2) {
+                            if (f[0] === "connection.uuid") cur.uuid = f[1];
+                            else if (f[0] === "connection.id") cur.name = f[1];
+                            else if (f[0] === "connection.autoconnect") cur.autoconnect = (f[1] === "yes");
+                            else if (f[0] === "802-11-wireless.ssid") cur.ssid = f[1];
+                        }
+                    }
                 }
+                var profs = [];
+                for (i = 0; i < profiles.length; i++) {
+                    var p = profiles[i];
+                    if (!p.uuid) continue;
+                    if (!p.ssid) p.ssid = p.name;
+                    if (!p.name) p.name = p.ssid;
+                    p.active = active[p.uuid] !== undefined;
+                    p.device = p.active ? active[p.uuid] : "";
+                    saved[p.ssid] = p.uuid;
+                    if (saved[p.name] === undefined) saved[p.name] = p.uuid;
+                    profs.push(p);
+                }
+                profs.sort(function (a, b) {
+                    if (a.active !== b.active) return a.active ? -1 : 1;
+                    return String(a.ssid || a.name).localeCompare(String(b.ssid || b.name));
+                });
+                if (JSON.stringify(profs) !== JSON.stringify(root.wifiProfiles)) root.wifiProfiles = profs;
+
                 for (i = 0; i < lines.length; i++) {
                     if (lines[i].indexOf("N:") !== 0) continue;
                     f = root.splitNm(lines[i].substring(2));
                     if (f.length < 4 || f[1] === "") continue;
                     var ssid = f[1], sig = parseInt(f[2]) || 0, sec = f[3];
                     var n = { ssid: ssid, signal: sig, secure: (sec !== "" && sec !== "--"),
-                              inUse: f[0] === "*", saved: saved[ssid] === true };
+                              inUse: f[0] === "*", saved: saved[ssid] !== undefined,
+                              savedUuid: saved[ssid] || "" };
                     var o = best[ssid];
                     if (!o) best[ssid] = n;
                     else {
@@ -1639,18 +1857,61 @@ Scope {
         if (wifiConnProc.running) return;
         wifiError = "";
         wifiBusy = ssid;
-        var cmd = ["nmcli", "--wait", "25", "dev", "wifi", "connect", ssid];
-        if (pw && pw !== "") { cmd.push("password"); cmd.push(pw); }
+        var secret = (pw && pw !== "") ? pw : "";
+        // never pass the passphrase as an argv element (visible in ps/proc):
+        // nmcli reads it from stdin when --ask is set, then we close stdin so it can't hang on a retry prompt
+        var cmd = ["nmcli", "--wait", "25"];
+        if (secret !== "") cmd.push("--ask");
+        cmd.push("dev", "wifi", "connect", ssid);
+        root._wifiPendingSecret = secret;
+        wifiConnProc.stdinEnabled = secret !== "";
+        wifiConnProc.ssid = ssid;
         wifiConnProc.command = cmd;
         wifiConnProc.running = true;
+        // Never log the passphrase or its length.
+        root.logEvent("wifi", "connecting to \"" + ssid + "\"");
     }
     Process {
         id: wifiConnProc
-        stderr: StdioCollector { onStreamFinished: if (text.trim() !== "") root.wifiError = root.nmErr(text) }
+        property string ssid: ""
+        onStarted: {
+            if (root._wifiPendingSecret !== "") {
+                write(root._wifiPendingSecret + "\n");
+                root._wifiPendingSecret = "";
+                stdinEnabled = false;       // EOF: nmcli can never wait for a second prompt
+            }
+        }
+        stderr: StdioCollector {
+            onStreamFinished: {
+                if (text.trim() === "") return;
+                var e = root.nmErr(text);
+                if (root.wifiAuthSsid !== "") root.wifiAuthError = e;
+                else root.wifiError = e;
+            }
+        }
         onExited: (code, status) => {
             root.wifiBusy = "";
-            if (code !== 0 && root.wifiError === "") root.wifiError = "Couldn't join the network.";
-            if (code === 0) root.wifiError = "";
+            root._wifiPendingSecret = "";
+            wifiConnProc.stdinEnabled = false;
+            if (code === 0) {
+                root.wifiError = "";
+                root.logEvent("wifi", "joined \"" + wifiConnProc.ssid + "\"");
+                if (root.wifiAuthSsid !== "") {
+                    root.wifiAuthSsid = "";
+                    root.wifiAuthBusy = false;
+                    root.wifiAuthError = "";
+                }
+            } else {
+                var e = root.wifiAuthSsid !== "" ? root.wifiAuthError : root.wifiError;
+                if (e === "") e = "Couldn't join the network.";
+                root.logEvent("wifi", "failed to join \"" + wifiConnProc.ssid + "\": " + e);
+                if (root.wifiAuthSsid !== "") {
+                    root.wifiAuthBusy = false;
+                    root.wifiAuthError = e;
+                } else {
+                    root.wifiError = e;
+                }
+            }
             wifiAfter.restart();
         }
     }
@@ -1659,6 +1920,33 @@ Scope {
         wifiAfter.restart();
     }
     Timer { id: wifiAfter; interval: 1200; onTriggered: { root.scanWifi(); root.refreshWifi(); root.refreshConnections(); } }
+    // keep the settings window fresh while it is open (paused during a modal password prompt or an action)
+    Timer {
+        interval: 6000; repeat: true
+        running: root.wifiSettingsOpen && root.wifiAuthSsid === "" && root.wifiSettingsBusy === "" && root.wifiBusy === ""
+        onTriggered: root.scanWifi()
+    }
+    Process {
+        id: wifiSettingsProc
+        stderr: StdioCollector {
+            onStreamFinished: if (text.trim() !== "") root._wifiSettingsErr = text;
+        }
+        onExited: (code, status) => {
+            root.wifiSettingsBusy = "";
+            if (code === 0) {
+                root.wifiSettingsError = "";
+            } else if (root._wifiSettingsErr.trim() === "") {
+                root.wifiSettingsError = "Couldn't update Wi-Fi settings.";
+            } else {
+                root.wifiSettingsError = root.nmErr(root._wifiSettingsErr);
+            }
+            root._wifiSettingsErr = "";
+            root.scanWifi();
+            root.refreshWifi();
+            root.refreshConnections();
+            wifiAfter.restart();
+        }
+    }
     function refreshConnections() { if (!connProc.running) connProc.running = true; }
     Process {
         id: connProc
@@ -1703,31 +1991,85 @@ Scope {
             }
         }
     }
-    function toggleBt() {
-        root.btOn = !root.btOn;
-        Quickshell.execDetached(["bluetoothctl", "power", root.btOn ? "on" : "off"]);
+    function setBtPower(enabled) {
+        if (root.btOn === enabled) return;
+        root.btOn = enabled;
+        root.btError = "";
+        root.logEvent("bluetooth", "power " + (enabled ? "on" : "off"));
+        Quickshell.execDetached(["bluetoothctl", "power", enabled ? "on" : "off"]);
+        if (!enabled) {
+            stopBtScan();
+        } else {
+            btPowerAfter.restart();
+        }
         settleTimer.restart();
     }
-    property var btDevices: []             // [{ name, address, paired, connected, icon }]
+    function stopBtScan() {
+        root.btDiscovering = false;
+        btScanRepeat.stop();
+        if (btScanRunProc.running) btScanRunProc.running = false;
+    }
+    Timer { id: btPowerAfter; interval: 1300; onTriggered: if (root.btOn) root.startBtScan() }
+    function toggleBt() { root.setBtPower(!root.btOn); }
+
+    // built-in Bluetooth settings manager (centered BluetoothSettingsWindow)
+    property bool btSettingsOpen: false
+    property string btError: ""
+    property string btBusy: ""             // address of device being acted on
+    property string btBusyAction: ""       // connect | disconnect | pair | remove
+    property bool btDiscovering: false
     property bool btScanning: false
-    property string btBusy: ""             // address of device being connected/disconnected
+    property var btDevices: []             // [{ name, address, paired, connected, trusted, icon, battery }]
+    function openBtSettings() {
+        btError = "";
+        btSettingsOpen = true;
+        refreshBt();
+        scanBt();
+        startBtScan();
+    }
+    function closeBtSettings() {
+        btSettingsOpen = false;
+        btError = "";
+        stopBtScan();
+    }
+    function btNameFor(address) {
+        for (var i = 0; i < btDevices.length; i++)
+            if (btDevices[i].address === address) return btDevices[i].name || address;
+        return address;
+    }
     function scanBt() {
         if (!root.btOn) { root.btDevices = []; return; }
         if (root.btScanning) return;
         root.btScanning = true;
         btScanProc.running = true;
     }
+    function startBtScan() {
+        if (!root.btOn) return;
+        root.refreshBt();
+        root.scanBt();
+        if (!root.btDiscovering && !btScanRunProc.running) {
+            root.btDiscovering = true;
+            btScanRunProc.running = true;
+            root.logEvent("bluetooth", "scan started");
+        }
+    }
     Process {
         id: btScanProc
         command: ["sh", "-c",
             "bluetoothctl devices 2>/dev/null | while read -r line; do\n"
-            + "  addr=$(echo \"$line\" | awk '{print $2}')\n"
-            + "  name=$(echo \"$line\" | cut -d' ' -f3-)\n"
+            + "  line=${line#Device }\n"
+            + "  addr=${line%% *}\n"
+            + "  name=${line#* }\n"
             + "  info=$(bluetoothctl info \"$addr\" 2>/dev/null)\n"
-            + "  paired=$(echo \"$info\" | grep -i 'Paired:' | awk '{print $2}')\n"
-            + "  connected=$(echo \"$info\" | grep -i 'Connected:' | awk '{print $2}')\n"
-            + "  icon=$(echo \"$info\" | grep -i 'Icon:' | cut -d: -f2- | xargs)\n"
-            + "  echo \"$addr|$name|$paired|$connected|$icon\"\n"
+            + "  paired=$(printf '%s\\n' \"$info\" | awk '$1 == \"Paired:\" { print $2; exit }')\n"
+            + "  connected=$(printf '%s\\n' \"$info\" | awk '$1 == \"Connected:\" { print $2; exit }')\n"
+            + "  trusted=$(printf '%s\\n' \"$info\" | awk '$1 == \"Trusted:\" { print $2; exit }')\n"
+            + "  icon=$(printf '%s\\n' \"$info\" | sed -n 's/^[[:space:]]*Icon:[[:space:]]*//p' | head -n1)\n"
+            + "  battery=$(printf '%s\\n' \"$info\" | awk '/^[[:space:]]*Battery Percentage:/ { print; exit }' | sed -n 's/.*(\\([0-9][0-9]*\\)).*/\\1/p')\n"
+            + "  devname=$(printf '%s\\n' \"$info\" | sed -n 's/^[[:space:]]*Name:[[:space:]]*//p' | head -n1)\n"
+            + "  alias=$(printf '%s\\n' \"$info\" | sed -n 's/^[[:space:]]*Alias:[[:space:]]*//p' | head -n1)\n"
+            + "  if [ -n \"$devname\" ]; then name=\"$devname\"; elif [ -n \"$alias\" ]; then name=\"$alias\"; fi\n"
+            + "  printf '%s\\037%s\\037%s\\037%s\\037%s\\037%s\\037%s\\n' \"$addr\" \"$name\" \"$paired\" \"$connected\" \"$trusted\" \"$icon\" \"$battery\"\n"
             + "done"
         ]
         stdout: StdioCollector {
@@ -1735,49 +2077,188 @@ Scope {
                 var out = [];
                 var lines = text.split("\n");
                 for (var i = 0; i < lines.length; i++) {
-                    var p = lines[i].split("|");
-                    if (p.length < 5 || p[0] === "") continue;
-                    out.push({ address: p[0], name: p[1], paired: p[2] === "yes", connected: p[3] === "yes", icon: p[4] });
+                    var p = lines[i].split("\u001f");
+                    if (p.length < 7 || p[0] === "") continue;
+                    var nm = (p[1] || "").trim();
+                    // BlueZ uses the dashed address as a placeholder when a device
+                    // advertises no name; let the UI show a clear unknown-device row.
+                    if (nm === "" || nm.toUpperCase() === p[0].replace(/:/g, "-").toUpperCase()
+                        || nm.toUpperCase() === p[0].replace(/:/g, "").toUpperCase()) nm = "";
+                    out.push({
+                        address: p[0], name: nm, paired: p[2] === "yes", connected: p[3] === "yes",
+                        trusted: p[4] === "yes", icon: p[5], battery: parseInt(p[6]) || 0
+                    });
                 }
+                out.sort(function(a, b) {
+                    if (a.connected !== b.connected) return a.connected ? -1 : 1;
+                    if (a.paired !== b.paired) return a.paired ? -1 : 1;
+                    var an = String(a.name || a.address).toLowerCase();
+                    var bn = String(b.name || b.address).toLowerCase();
+                    return an < bn ? -1 : (an > bn ? 1 : 0);
+                });
                 if (JSON.stringify(out) !== JSON.stringify(root.btDevices)) root.btDevices = out;
                 root.btScanning = false;
             }
         }
         onExited: root.btScanning = false
     }
-    function connectBt(address) {
-        if (root.btBusy !== "") return;
-        root.btBusy = address;
-        btConnProc.command = ["bluetoothctl", "connect", address];
-        btConnProc.running = true;
-    }
     Process {
-        id: btConnProc
-        command: ["bluetoothctl", "connect", ""]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                root.btBusy = "";
-                btAfter.restart();
+        id: btScanRunProc
+        command: ["bluetoothctl", "--timeout", "20", "scan", "on"]
+        stdout: StdioCollector { }
+        stderr: StdioCollector { id: btScanErr }
+        onExited: {
+            root.btDiscovering = false;
+            var err = (btScanErr.text || "").trim();
+            if (err !== "" && /error|failed|not ready/i.test(err)) {
+                root.btError = root.btErr(err);
+                root.logEvent("bluetooth", "scan failed: " + root.btError);
+            } else {
+                root.logEvent("bluetooth", "scan finished");
             }
+            root.scanBt();
+            root.refreshBt();
+            // Keep discovering while the settings window stays open, so a device
+            // switched to pairing mode a few seconds later still shows up. Pause
+            // discovery while pair/connect/disconnect/forget is running.
+            if (root.btSettingsOpen && root.btOn && root.btBusy === "") btScanRepeat.restart();
         }
-        onExited: root.btBusy = ""
     }
-    function disconnectBt(address) {
-        if (root.btBusy !== "") return;
+    Timer {
+        id: btScanRepeat
+        interval: 800
+        onTriggered: if (root.btSettingsOpen && root.btOn && root.btBusy === "" && !btScanRunProc.running) root.startBtScan()
+    }
+    Timer {
+        interval: 1500; repeat: true
+        running: root.btDiscovering
+        onTriggered: root.scanBt()
+    }
+    function btErr(t) {
+        var clean = (t || "").replace(/\u001b\[[0-9;]*m/g, "");
+        var lines = clean.trim().split("\n"), s = "";
+        for (var i = 0; i < lines.length; i++) {
+            var raw = lines[i].trim();
+            if (raw === "") continue;
+            if (/AlreadyExists|already exists/i.test(raw)) { s = raw; break; }
+            if (/Failed to (?:pair|connect|disconnect|remove)|org\.bluez\.Error|Device .* not available|not found|not ready|authentication|rejected|blocked|Page Timeout|ConnectionAttemptFailed|No agent|timeout/i.test(raw)) { s = raw; break; }
+        }
+        if (s === "") return "";
+        if (/AlreadyExists|already exists/i.test(s)) return "Already paired.";
+        if (/DoesNotExist|not available|not found/i.test(s)) return "Device is no longer available.";
+        if (/NotReady|not ready/i.test(s)) return "Bluetooth is off.";
+        if (/InProgress|already in progress/i.test(s)) return "Another Bluetooth operation is still running.";
+        if (/AuthenticationFailed|AuthenticationRejected|AuthenticationCanceled|authentication|No agent/i.test(s)) return "Pairing failed \u2014 make sure the device is in pairing mode.";
+        if (/Failed to connect|ConnectionAttemptFailed|Page Timeout|timeout/i.test(s)) return "Couldn't connect \u2014 check the device is nearby and powered on.";
+        s = s.replace(/^Failed to (?:connect|pair|disconnect|remove)[^:]*:\s*/i, "");
+        return s;
+    }
+    function startBtAction(action, address) {
+        if (address === "" || root.btBusy !== "") return;
+        root.btError = "";
         root.btBusy = address;
-        btDiscProc.command = ["bluetoothctl", "disconnect", address];
-        btDiscProc.running = true;
+        root.btBusyAction = action;
+        // Pause discovery while an operation runs: pairing/connecting while the
+        // adapter is scanning is slower and can time out on some controllers.
+        root.stopBtScan();
+        btActionProc.action = action;
+        btActionProc.address = address;
+        btActionProc.actionOut = "";
+        btActionProc.actionErr = "";
+        // bluetoothctl --timeout waits the full timeout even after success, so run
+        // it in the background and stop as soon as the result line appears.
+        var script = [
+            'action="$1"; addr="$2"',
+            'bt_run() {',
+            '  mode="$1"; limit="$2"; shift 2',
+            '  f="/tmp/macbar-bt-$$-$mode"',
+            '  bluetoothctl --timeout "$limit" "$@" >"$f" 2>&1 &',
+            '  p=$!',
+            '  while kill -0 "$p" 2>/dev/null; do',
+            '    case "$mode" in',
+            '      pair) grep -qE "Pairing successful|Failed to pair|Device .* not available|No agent|AlreadyExists|org.bluez.Error" "$f" && break ;;',
+            '      connect) grep -qE "Connection successful|Failed to connect|Device .* not available|Page Timeout|ConnectionAttemptFailed|org.bluez.Error" "$f" && break ;;',
+            '      disconnect) grep -qE "Disconnection successful|Failed to disconnect|Device .* not available|Not Connected|org.bluez.Error" "$f" && break ;;',
+            '      remove) grep -qE "Device has been removed|Failed to remove|Device .* not available|org.bluez.Error" "$f" && break ;;',
+            '    esac',
+            '    sleep 0.15',
+            '  done',
+            '  sleep 0.35',
+            '  kill "$p" 2>/dev/null',
+            '  wait "$p" 2>/dev/null',
+            '  cat "$f"',
+            '  rm -f "$f"',
+            '}',
+            'if [ "$action" = "pair" ]; then',
+            '  bluetoothctl pairable on >/dev/null 2>&1',
+            '  bt_run pair 45 --agent NoInputNoOutput pair "$addr"',
+            '  if bluetoothctl info "$addr" 2>/dev/null | grep -q "^[[:space:]]*Paired: yes"; then',
+            '    bluetoothctl trust "$addr" >/dev/null 2>&1',
+            '    bt_run connect 20 connect "$addr"',
+            '    bluetoothctl info "$addr" 2>/dev/null | grep -q "^[[:space:]]*Connected: yes" && exit 0',
+            '    exit 2',
+            '  fi',
+            '  exit 1',
+            'elif [ "$action" = "connect" ]; then',
+            '  bt_run connect 25 connect "$addr"',
+            '  bluetoothctl info "$addr" 2>/dev/null | grep -q "^[[:space:]]*Connected: yes" && exit 0',
+            '  exit 1',
+            'elif [ "$action" = "disconnect" ]; then',
+            '  bt_run disconnect 15 disconnect "$addr"',
+            '  bluetoothctl info "$addr" 2>/dev/null | grep -q "^[[:space:]]*Connected: no" && exit 0',
+            '  exit 1',
+            'else',
+            '  bt_run remove 15 remove "$addr"',
+            '  if bluetoothctl devices 2>/dev/null | grep -qi "$addr"; then exit 1; fi',
+            '  exit 0',
+            'fi'
+        ].join("\n");
+        btActionProc.command = ["sh", "-c", script, "bt-action", action, address];
+        root.logEvent("bluetooth", action + " requested for \"" + root.btNameFor(address) + "\"");
+        btActionProc.running = true;
     }
+    function connectBt(address) { root.startBtAction("connect", address); }
+    function disconnectBt(address) { root.startBtAction("disconnect", address); }
+    function pairBt(address) { root.startBtAction("pair", address); }
+    function forgetBt(address) { root.startBtAction("remove", address); }
     Process {
-        id: btDiscProc
-        command: ["bluetoothctl", "disconnect", ""]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                root.btBusy = "";
-                btAfter.restart();
+        id: btActionProc
+        property string action: ""
+        property string address: ""
+        property string actionOut: ""
+        property string actionErr: ""
+        command: []
+        stdout: StdioCollector { onStreamFinished: btActionProc.actionOut = text }
+        stderr: StdioCollector { onStreamFinished: btActionProc.actionErr = text }
+        onExited: (code, status) => {
+            var label = root.btNameFor(btActionProc.address);
+            var out = (btActionProc.actionOut || "") + "\n" + (btActionProc.actionErr || "");
+            var act = btActionProc.action, addr = btActionProc.address;
+            root.btBusy = "";
+            root.btBusyAction = "";
+            if (act === "pair" && code === 2) {
+                root.btError = "Paired, but couldn't connect \u2014 click Connect to retry.";
+                root.logEvent("bluetooth", "paired \"" + label + "\" but connect failed");
+            } else if (code !== 0 || /(?:^|\n)\s*(?:Failed|Device .* not available|No device|Error|Authentication)/i.test(out)) {
+                var msg = root.btErr(out);
+                if (msg === "") {
+                    if (act === "pair") msg = "Couldn't pair \u2014 make sure the device is in pairing mode.";
+                    else if (act === "connect") msg = "Couldn't connect \u2014 check the device is nearby and powered on.";
+                    else if (act === "disconnect") msg = "Couldn't disconnect the device.";
+                    else msg = "Couldn't forget the device.";
+                } else if (act === "pair" && /^Couldn't connect/.test(msg)) {
+                    msg = "Couldn't pair \u2014 make sure the device is in pairing mode.";
+                }
+                root.btError = msg;
+                root.logEvent("bluetooth", act + " failed for \"" + label + "\": " + msg);
+            } else {
+                root.logEvent("bluetooth", act + " succeeded for \"" + label + "\"");
             }
+            btAfter.restart();
+            root.scanBt();
+            root.refreshBt();
+            if (root.btSettingsOpen && root.btOn) btScanRepeat.restart();
         }
-        onExited: root.btBusy = ""
     }
     Timer { id: btAfter; interval: 1200; onTriggered: { root.scanBt(); root.refreshBt(); } }
 
@@ -4341,7 +4822,6 @@ Scope {
             Keys.onPressed: event => {
                 if (event.key === Qt.Key_Escape) {
                     if (root.findOpen) { root.cancelFind(); }
-                    else if (ui.pop === "wifi" && ui.wifiPrompt !== "") { ui.wifiPrompt = ""; }
                     else if (ui.pop !== "") { ui.pop = ""; }
                     event.accepted = true;
                 }
@@ -4377,7 +4857,6 @@ Scope {
                 property string armed: ""
                 property int calYear: 2026
                 property int calMonth: 0
-                property string wifiPrompt: ""      // ssid whose password field is open in the Wi-Fi popover
                 property bool ccEdit: false         // Control Center is in "Edit Controls" mode
                 property var trayItem: null         // SystemTrayItem whose menu is open in the tray popover
                 property var trayStack: []          // submenu path (QsMenuEntry objects) inside that menu
@@ -4403,18 +4882,16 @@ Scope {
                 function wifiPick(n) {
                     if (n.inUse) { root.disconnectWifi(); return; }
                     if (root.wifiBusy !== "") return;
-                    if (n.secure && !n.saved) { wifiPrompt = (wifiPrompt === n.ssid) ? "" : n.ssid; return; }
-                    wifiPrompt = "";
+                    if (n.secure && !n.saved) {
+                        pop = "";
+                        root.wifiAskPassword(n.ssid);
+                        return;
+                    }
                     root.connectWifi(n.ssid, "");
-                }
-                function wifiSubmit(ssid, pw) {
-                    if (pw === "") return;
-                    wifiPrompt = "";
-                    root.connectWifi(ssid, pw);
                 }
                 Timer {
                     interval: 4000; repeat: true
-                    running: ui.pop === "wifi" && ui.wifiPrompt === ""     // paused while typing so the list doesn't rebuild under the cursor
+                    running: ui.pop === "wifi"
                     onTriggered: root.scanWifi()
                 }
 
@@ -4545,7 +5022,6 @@ Scope {
                 onAnyVisibleChanged: root.popCount += (anyVisible ? 1 : -1)
                 onPopChanged: {
                     armed = "";
-                    wifiPrompt = "";
                     spHoverLabel = "";
                     if (pop !== "" && root.findOpen) root.cancelFind();
                     if (pop !== "cc") ccEdit = false;
@@ -5241,7 +5717,7 @@ Scope {
                             visible: root.barWidgetEnabled("bluetooth")
                             width: root.barWidgetEnabled("bluetooth") ? 26 : 0; height: 28
                             Glyph { anchors.centerIn: parent; width: 15; height: 15; kind: "bluetooth"; color: root.btOn && root.btConnected > 0 ? pal.fg : pal.fg2 }
-                            MouseArea { anchors.fill: parent; onClicked: { if (ui.pop === "bt") { ui.pop = ""; } else { root.scanBt(); ui.openPop("bt", btBtn.mapToItem(ui, 0, 0).x); } } }
+                            MouseArea { anchors.fill: parent; onClicked: { if (ui.pop === "bt") { ui.pop = ""; } else { root.btError = ""; root.startBtScan(); ui.openPop("bt", btBtn.mapToItem(ui, 0, 0).x); } } }
                             DragHandler {
                                 target: null
                                 xAxis.enabled: true
@@ -7210,7 +7686,6 @@ Scope {
                                         id: nr
                                         required property var modelData
                                         readonly property bool busy: root.wifiBusy === modelData.ssid
-                                        readonly property bool prompting: ui.wifiPrompt === modelData.ssid
                                         width: wifiList.width
 
                                         Item {
@@ -7281,56 +7756,6 @@ Scope {
                                                 onClicked: ui.wifiPick(nr.modelData)
                                             }
                                         }
-
-                                        // password field (secured network that has no saved profile)
-                                        Item {
-                                            visible: nr.prompting
-                                            width: parent.width; height: 42
-                                            Rectangle {
-                                                x: 30; y: 3
-                                                width: parent.width - 30 - 4; height: 32; radius: 10
-                                                color: pal.btnOff
-                                            }
-                                            Text {
-                                                x: 42; y: 3; height: 32
-                                                verticalAlignment: Text.AlignVCenter
-                                                visible: pw.text === ""
-                                                text: "Password"
-                                                color: pal.fg3
-                                                font.family: pal.fam; font.pixelSize: 13
-                                            }
-                                            TextInput {
-                                                id: pw
-                                                x: 42; y: 3
-                                                width: parent.width - 42 - 62; height: 32
-                                                verticalAlignment: TextInput.AlignVCenter
-                                                clip: true
-                                                echoMode: TextInput.Password
-                                                color: pal.fg
-                                                selectionColor: root.accent
-                                                selectedTextColor: "white"
-                                                font.family: pal.fam; font.pixelSize: 13
-                                                onVisibleChanged: if (visible) { text = ""; forceActiveFocus(); }
-                                                Keys.onPressed: event => {
-                                                    if (event.key === Qt.Key_Escape) { ui.wifiPrompt = ""; event.accepted = true; }
-                                                    else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                                                        ui.wifiSubmit(nr.modelData.ssid, text); event.accepted = true;
-                                                    }
-                                                }
-                                            }
-                                            Text {
-                                                anchors.right: parent.right; anchors.rightMargin: 16
-                                                y: 3; height: 32
-                                                verticalAlignment: Text.AlignVCenter
-                                                text: "Join"
-                                                color: pw.text.length > 0 ? root.accent : pal.fg3
-                                                font.family: pal.fam; font.pixelSize: 13; font.weight: Font.DemiBold
-                                                MouseArea {
-                                                    anchors.fill: parent; anchors.margins: -6
-                                                    onClicked: ui.wifiSubmit(nr.modelData.ssid, pw.text)
-                                                }
-                                            }
-                                        }
                                     }
                                 }
                             }
@@ -7364,7 +7789,7 @@ Scope {
                                 id: wsa
                                 anchors.fill: parent
                                 hoverEnabled: true
-                                onClicked: { ui.pop = ""; root.sh("nm-connection-editor 2>/dev/null || " + root.terminal + " -e nmtui"); }
+                                onClicked: { ui.pop = ""; root.openWifiSettings(); }
                             }
                         }
                     }
@@ -7410,7 +7835,7 @@ Scope {
                         width: parent.width - 24
                         spacing: 6
 
-                        // header: title + on/off switch
+                        // header: title + settings gear + on/off switch
                         Item {
                             width: parent.width; height: 32
                             Text {
@@ -7419,22 +7844,54 @@ Scope {
                                 color: pal.fg
                                 font.family: pal.fam; font.pixelSize: 15; font.weight: Font.DemiBold
                             }
-                            PSwitch {
-                                t: pal
+                            Row {
                                 anchors.right: parent.right; anchors.rightMargin: 4
                                 anchors.verticalCenter: parent.verticalCenter
-                                checked: root.btOn
-                                onToggled: { root.toggleBt(); btAfter.restart(); }
+                                spacing: 4
+                                Rectangle {
+                                    width: 26; height: 26; radius: 7
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: btGearMa.containsMouse ? pal.hover : "transparent"
+                                    Glyph {
+                                        anchors.centerIn: parent
+                                        width: 14; height: 14
+                                        kind: "gear"
+                                        color: btGearMa.containsMouse ? pal.fg : pal.fg2
+                                    }
+                                    MouseArea {
+                                        id: btGearMa
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: { ui.pop = ""; root.openBtSettings(); }
+                                    }
+                                }
+                                PSwitch {
+                                    t: pal
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    checked: root.btOn
+                                    onToggled: { root.setBtPower(!root.btOn); btAfter.restart(); }
+                                }
                             }
                         }
                         Rectangle { width: parent.width; height: 1; color: pal.sep }
+
+                        Text {
+                            visible: root.btError !== ""
+                            width: parent.width
+                            wrapMode: Text.WordWrap
+                            leftPadding: 6; rightPadding: 6
+                            text: root.btError
+                            color: "#FF453A"
+                            font.family: pal.fam; font.pixelSize: 11
+                        }
 
                         // device list
                         Text {
                             visible: root.btOn && root.btDevices.length === 0
                             width: parent.width; height: 56
                             horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-                            text: root.btScanning ? "Searching\u2026" : "No devices found"
+                            text: (root.btScanning || root.btDiscovering) ? "Searching\u2026" : "No devices found"
                             color: pal.fg2
                             font.family: pal.fam; font.pixelSize: 13
                         }
@@ -7479,17 +7936,23 @@ Scope {
                                             color: modelData.connected ? pal.accent : pal.fg
                                         }
                                         Text {
-                                            x: 30; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 100
+                                            x: 30; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 126
                                             elide: Text.ElideRight
                                             text: modelData.name || modelData.address
                                             color: pal.fg; font.family: pal.fam; font.pixelSize: 12
                                         }
                                         Text {
+                                            property string busyText: btDev.busy
+                                                ? (root.btBusyAction === "pair" ? "Pairing\u2026"
+                                                   : root.btBusyAction === "disconnect" ? "Disconnecting\u2026"
+                                                   : root.btBusyAction === "remove" ? "Forgetting\u2026" : "Connecting\u2026")
+                                                : ""
                                             anchors.right: parent.right; anchors.rightMargin: 8
                                             anchors.verticalCenter: parent.verticalCenter
-                                            width: 52
+                                            width: 86
                                             horizontalAlignment: Text.AlignRight
-                                            text: busy ? "..." : (modelData.connected ? "Disconnect" : (modelData.paired ? "Connect" : "Pair"))
+                                            elide: Text.ElideRight
+                                            text: btDev.busy ? busyText : (modelData.connected ? "Disconnect" : (modelData.paired ? "Connect" : "Pair"))
                                             color: btMa.containsMouse ? pal.accent : pal.fg2
                                             font.family: pal.fam; font.pixelSize: 11
                                         }
@@ -7500,7 +7963,8 @@ Scope {
                                             onClicked: {
                                                 if (btDev.busy) return;
                                                 if (modelData.connected) root.disconnectBt(modelData.address);
-                                                else root.connectBt(modelData.address);
+                                                else if (modelData.paired) root.connectBt(modelData.address);
+                                                else root.pairBt(modelData.address);
                                             }
                                         }
                                     }
@@ -7518,8 +7982,14 @@ Scope {
                                 color: root.accent
                                 visible: btsa.containsMouse
                             }
-                            Text {
+                            Glyph {
                                 x: 10; anchors.verticalCenter: parent.verticalCenter
+                                width: 14; height: 14
+                                kind: "gear"
+                                color: btsa.containsMouse ? "white" : pal.fg
+                            }
+                            Text {
+                                x: 32; anchors.verticalCenter: parent.verticalCenter
                                 text: "Bluetooth Settings\u2026"
                                 color: btsa.containsMouse ? "white" : pal.fg
                                 font.family: pal.fam; font.pixelSize: 13
@@ -7528,7 +7998,8 @@ Scope {
                                 id: btsa
                                 anchors.fill: parent
                                 hoverEnabled: true
-                                onClicked: { ui.pop = ""; Quickshell.execDetached(["blueman-manager"]); }
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: { ui.pop = ""; root.openBtSettings(); }
                             }
                         }
                     }

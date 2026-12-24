@@ -139,6 +139,10 @@ Canvas {
             ctx.beginPath(); ctx.arc(9, 9.8, 5.9, PI, 0, false); ctx.stroke();
             rrect(2.5, 9.4, 3.3, 5.8, 1.5); ctx.fill();
             rrect(12.2, 9.4, 3.3, 5.8, 1.5); ctx.fill();
+        } else if (k === "phone") {
+            rrect(5.1, 1.8, 7.8, 14.4, 2); ctx.stroke();
+            line(7.5, 4.2, 10.5, 4.2);
+            line(7.6, 13.7, 10.4, 13.7);
         } else if (k === "monitor") {
             rrect(2, 3, 14, 9.4, 1.8); ctx.stroke();
             line(6.4, 15.4, 11.6, 15.4); line(9, 12.4, 9, 15.4);
